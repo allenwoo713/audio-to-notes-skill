@@ -15,7 +15,7 @@
   - `sensevoice`（**默认**）—— sherpa-onnx SenseVoice（ONNX，无 torch），中文/中英混说更强；本地基准比 whisper-small **快约 13 倍**（同一 15 分钟片段 RTF 0.04 vs 0.52）。
   - `qwen3-asr` 使用本地 Qwen3-ASR-0.6B INT8，可对照 SenseVoice 复核中文会议。
   - `whisper` —— faster-whisper（CPU int8），英文/通用更鲁棒。
-- **说话人区分（可选、手动触发）**：默认由 LLM 按内容归属角色；要求区分发言人、按人标注或给出人数时运行声学分轨 `diarize.py`（sherpa-onnx，无需 torch / HF token）。
+- **说话人区分（可选、手动触发）**：会议逐字稿从原音生成匿名发言人和每轮时间；给已有稿补声学分轨可单独运行 `diarize.py`（sherpa-onnx，无需 torch / HF token）。
 - **情绪识别（可选）**：`emotion2vec+`（默认 `_large`，9 类情绪），转写时加 `--with-emotion` 可复用已解码波形一并打标。
 - **多输入**：本地音频/视频文件、已转录文档/纯文本、音频直链或网页 URL。
 - **可移植**：脚本与文档中**不硬编码任何本机绝对路径**，模型位置经环境变量或相对目录解析。

@@ -2,6 +2,7 @@
 
 from bisect import bisect_left, bisect_right
 from difflib import SequenceMatcher
+import re
 import numpy as np
 
 
@@ -164,3 +165,45 @@ def outside_windows(spans, windows):
         if start < end:
             out.append(dict(span, start=start, end=end))
     return out
+
+
+# These hints queue differences for review; they never choose a wording.
+POLARITY = re.compile(
+    r"无需|不必|不需要|不得|不要|不行|不能|不|没|無|无|唔|冇|未|"
+    r"\b(?:not|never|cannot|no|without)\b|n['’]t\b",
+    re.I | re.ASCII,
+)
+QUANTITY = re.compile(
+    r"百分之[零〇一二两兩三四五六七八九十百千万萬亿億点點\d.]+|"
+    r"[零〇一二两兩三四五六七八九十百千万萬亿億点點\d.]+"
+    r"(?:万|萬|亿|億|元|块|塊|港币|美元|人|位|份|张|張|天|小时|小時|分[钟鐘]|年|月|日|号|號|%|％)|"
+    r"(?:周|星期|礼拜|禮拜)[一二三四五六日天1-7]|"
+    r"\d+(?:[.,]\d+)*[%％]?"
+)
+
+
+def priority_reviews(issues):
+    """Find potential changes of meaning within the two readings of one turn."""
+    selected = []
+    for row in issues:
+        variants = row.get("variants", {})
+        a, b = variants.get("sensevoice"), variants.get("qwen3-asr")
+        if not a or not b or a == b:
+            continue
+        reasons = []
+        if POLARITY.findall(a.casefold()) != POLARITY.findall(b.casefold()):
+            reasons.append("否定表达不同")
+        if QUANTITY.findall(a) != QUANTITY.findall(b):
+            reasons.append("数量、单位或日期写法不同")
+        if reasons:
+            selected.append(
+                dict(
+                    index=row["index"],
+                    start=row["start"],
+                    end=row["end"],
+                    speaker=row["speaker"],
+                    reasons=reasons,
+                    variants=variants,
+                )
+            )
+    return selected

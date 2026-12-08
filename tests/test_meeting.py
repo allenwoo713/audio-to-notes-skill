@@ -65,6 +65,7 @@ def test_atomic_final_publication(tmp_path):
     meeting.publish(out, t, t, {"backend": "test"})
     assert sorted(x.name for x in out.iterdir()) == [
         "edits-template.json",
+        "review-first.json",
         "review.json",
         "source.json",
         "transcript.md",
@@ -143,3 +144,28 @@ def test_acoustic_reply_without_text_is_kept_and_insertion_is_flagged():
 def test_local_three_voice_evidence_on_short_audio():
     labels = meeting.cluster_voices(np.tile(np.eye(3), (2, 1)), lower=3)
     assert len(set(labels)) == 3
+
+
+def test_prioritize_reversal_and_amount_without_rewriting_same_phonetic_input():
+    from meeting_words import priority_reviews
+
+    def sample(i, first, second):
+        return dict(
+            index=i,
+            start=i,
+            end=i + 1,
+            speaker="S",
+            variants={"sensevoice": first, "qwen3-asr": second},
+        )
+
+    variants = [
+        sample(0, "不用发货", "要发货"),
+        sample(1, "星期四两万元", "星期五三万元"),
+        sample(2, "订单，到了。", "订单到了"),
+        sample(3, "", "可行"),
+    ]
+    found = priority_reviews(variants)
+    assert [x["index"] for x in found] == [0, 1]
+    assert found[0]["variants"] == variants[0]["variants"]
+    assert found[0]["reasons"] == ["否定表达不同"]
+    assert found[1]["reasons"] == ["数量、单位或日期写法不同"]

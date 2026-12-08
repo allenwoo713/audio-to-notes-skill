@@ -443,6 +443,9 @@ def publish(out, turns, issues, provenance):
         )
         if issues is not None:
             (temp / "review.json").write_text(json_text(issues), encoding="utf-8")
+            (temp / "review-first.json").write_text(
+                json_text(meeting_words.priority_reviews(issues)), encoding="utf-8"
+            )
         try:
             temp.rename(out)
         except OSError as error:
@@ -600,7 +603,7 @@ def run(
     provenance = dict(
         signature,
         engines=fingerprints,
-        output_format=5,
+        output_format=6,
         vad_sha256=digest(vad) if contextual else None,
     )
     generation = hashlib.sha256(json_text(provenance).encode()).hexdigest()[:16]
