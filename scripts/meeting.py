@@ -364,36 +364,63 @@ def normalized(text):
 
 
 def render(turns):
-    lines = ["# 会议逐字稿", "", "编号在本场内有效。重叠和待确认段可按时间回听。", ""]
+    lines = [
+        "# 会议逐字稿",
+        "",
+        "编号在本场内有效。段内方括号标出插话的时间和归属；同一段内的待确认片段可能来自不同人。",
+        "",
+    ]
     omitted = sum(not row["text"] for row in turns)
     if omitted:
         lines.extend(
             [f"{omitted} 个声学区间未识别出文字，详细时间保存在 turns.json。", ""]
         )
+    uncertain = {"重叠", "待确认"}
+    voiced = [r for r in turns if r["text"].strip()]
     paragraphs = []
-    previous = None
-    for row in turns:
-        text = row["text"].strip()
-        if not text:
-            if previous and previous["speaker"] != row["speaker"]:
-                previous = None
-            continue
+    i = 0
+    while i < len(voiced):
+        row = voiced[i]
         speaker = row["speaker"]
-        if (
-            previous
-            and previous["speaker"] == speaker
-            and speaker not in {"重叠", "待确认"}
-            and row["start"] - previous["end"] <= 1.2
-            and row["end"] - previous["start"] <= 40
-        ):
-            # Keep the original words, including punctuation and code-switching.
-            previous["text"] += " " + text
-            previous["end"] = row["end"]
+        prev = paragraphs[-1] if paragraphs else None
+        nearby = (
+            prev is not None
+            and row["start"] - prev["end"] <= 1.2
+            and row["end"] - prev["start"] <= 40
+        )
+        if nearby and speaker == prev["speaker"]:
+            # An unresolved paragraph may contain multiple people. Give each
+            # further fragment its own listening time even inside this block.
+            marker = f"〔{timestamp(row['start'])}〕" if speaker in uncertain else ""
+            prev["text"] += " " + marker + row["text"]
+            prev["end"] = row["end"]
+        elif nearby and prev["speaker"] not in uncertain and speaker in uncertain:
+            # Print a brief unresolved interruption inline only if the same
+            # known voice immediately resumes. The interjection keeps its label.
+            j = i
+            while j < len(voiced) and voiced[j]["speaker"] in uncertain:
+                if voiced[j]["end"] - row["start"] > 1.5:
+                    break
+                j += 1
+            if (
+                j < len(voiced)
+                and voiced[j]["speaker"] == prev["speaker"]
+                and voiced[j]["start"] - prev["end"] <= 2.7
+                and voiced[j]["start"] - voiced[j - 1]["end"] <= 1.2
+                and voiced[j]["end"] - prev["start"] <= 40
+            ):
+                for aside in voiced[i:j]:
+                    prev["text"] += (
+                        f" 〔{aside['speaker']} {timestamp(aside['start'])}｜"
+                        f"{aside['text']}〕"
+                    )
+                prev["end"] = voiced[j - 1]["end"]
+                i = j
+                continue
+            paragraphs.append(dict(row))
         else:
-            previous = dict(
-                start=row["start"], end=row["end"], speaker=speaker, text=text
-            )
-            paragraphs.append(previous)
+            paragraphs.append(dict(row))
+        i += 1
     if not paragraphs:
         lines.append("未识别出可发布的语句。")
     for row in paragraphs:
@@ -603,7 +630,7 @@ def run(
     provenance = dict(
         signature,
         engines=fingerprints,
-        output_format=6,
+        output_format=7,
         vad_sha256=digest(vad) if contextual else None,
     )
     generation = hashlib.sha256(json_text(provenance).encode()).hexdigest()[:16]

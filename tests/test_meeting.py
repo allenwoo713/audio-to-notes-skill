@@ -169,3 +169,16 @@ def test_prioritize_reversal_and_amount_without_rewriting_same_phonetic_input():
     assert found[0]["variants"] == variants[0]["variants"]
     assert found[0]["reasons"] == ["否定表达不同"]
     assert found[1]["reasons"] == ["数量、单位或日期写法不同"]
+
+
+def test_render_marks_short_unattributed_interjection_without_assigning_it():
+    rows = [
+        dict(start=0.0, end=2.0, speaker="发言人1", text="准备"),
+        dict(start=2.0, end=2.4, speaker="重叠", text="对"),
+        dict(start=2.4, end=4.0, speaker="发言人1", text="发货"),
+        dict(start=4.0, end=4.4, speaker="待确认", text="嗯"),
+        dict(start=4.4, end=6.0, speaker="发言人2", text="好的"),
+    ]
+    md = meeting.render(rows)
+    assert md.count("**发言人1**") == 1 and md.count("**发言人2**") == 1
+    assert "〔重叠 00:00:02.000｜对〕" in md and "**待确认**" in md
