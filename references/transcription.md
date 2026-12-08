@@ -1,6 +1,6 @@
 # 听译 / 分轨 / 情绪识别：环境搭建与排错
 
-覆盖三段可选能力：ASR 后端（whisper / sensevoice）、说话人分轨（sherpa / pyannote）、情绪识别（emotion2vec+）。
+覆盖三段可选能力：ASR 后端（whisper / sensevoice / qwen3-asr）、说话人分轨（sherpa / pyannote）、情绪识别（emotion2vec+）。
 
 > **一键下载**：本机可访问 GitHub 时，直接跑 `bash scripts/download_models.sh` 即可拉齐 SenseVoice / silero-vad / 分割 / 嵌入四个模型，并打印所需 `export` 环境变量。下文各节保留手动 curl 步骤，供只想下部分模型或排错时参考。
 
@@ -30,6 +30,20 @@ python scripts/transcribe.py --input <音频> --workdir <目录> --backend whisp
 ## 1. ffmpeg
 
 `transcribe.py` / `diarize.py` / `emotion.py` 均优先用 `imageio_ffmpeg.get_ffmpeg_exe()`（自带，无需系统安装），找不到时回退系统 `ffmpeg`。二者皆无才报错退出。
+
+### Qwen3-ASR 中文会议复核（可选，CPU）
+
+安装支持 `OfflineRecognizer.from_qwen3_asr` 的 sherpa-onnx（验证版本 1.13.8）。先用 `bash scripts/download_models.sh` 准备 Silero VAD 与说话人模型，然后从 skill 根目录下载官方 INT8 包：
+
+```bash
+mkdir -p models
+pack=sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25
+curl -fL --retry 2 -o "models/$pack.tar.bz2" "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$pack.tar.bz2"
+tar -xjf "models/$pack.tar.bz2" -C models
+python scripts/transcribe.py --input meeting.mp3 --workdir out-qwen --backend qwen3-asr --with-speakers
+```
+
+可用 `--qwen-model-dir` 或 `A2N_QWEN_MODEL_DIR` 指定已解压目录。它包含前端、编码器、解码器的 ONNX 文件和 `tokenizer/`。Qwen 按语音活动分段识别并沿用原件时间轴。匿名说话人标签由本地分轨脚本产生；跨人切换或同时说话时，整段归给一个编号可能有误。已知准确人数可附加 `--num-speakers N`。模型识别语言，`--language` 供 Whisper 使用。对照 SenseVoice 时请使用不同的输出目录，抽查专名、数字和发言交接处。[上游 CPU 模型和运行示例](https://k2-fsa.github.io/sherpa/onnx/qwen3-asr/pretrained.html)
 
 ## 2. ASR 后端 A：faster-whisper（whisper 后端，可选）
 
@@ -98,7 +112,7 @@ python scripts/diarize.py --segments <transcripts>/segments.json --audio <音频
 - 已知说话人数：`--num-speakers N`（更稳）。未知：省略，用 `--cluster-threshold`（越小人越多）。
 - **重要**：人数已知时务必**精确**设 N，不要「+1 留余量」。多设 1 类反而更容易把某个真实说话人（声纹内部有差异，如爱笑、语速多变）拆成两个类，凭空造出「假的第 N 人」。留余量只在「人数未知、怕漏掉偶尔插话者」时才考虑。
 - 自动模式（`--num-speakers` 省略，即 `-1`）在长音频 + 默认阈值下极易过分割（实测 92 分钟 3 人播客被碎成 134 类）。只要能从转写稿确认人数，就显式指定。
-- 已把原始 turns 存盘为 `<transcripts>/diar_turns.json`；改 K 或阈值后想重聚类，复用该文件即可，不必重跑整段分轨。
+- 已把原始 turns 存盘为 `<transcripts>/diar_turns.json`；可复用这些时间段重新对齐已有文本；改变人数或聚类阈值时应重新运行分轨。
 
 ### 4B. pyannote（可选回退，需 torch + token）
 ```bash

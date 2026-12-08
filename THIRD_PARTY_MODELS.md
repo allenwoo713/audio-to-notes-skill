@@ -23,6 +23,7 @@
 
 | 模型 | 上游 / 仓库 | 许可 | 备注 |
 |------|------------|------|------|
+| Qwen3-ASR-0.6B | [Qwen 模型卡](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) · [sherpa-onnx 转换包](https://k2-fsa.github.io/sherpa/onnx/qwen3-asr/pretrained.html) | 见上游模型卡 | 可选 CPU INT8 后端 |
 | faster-whisper (small 等) | Systran/faster-whisper | MIT | `--backend whisper` |
 | pyannote/speaker-diarization-3.1 | pyannote/pyannote-audio | MIT（**模型权重另受 HuggingFace 门控协议约束**，需登录并接受协议） | `--engine pyannote`，需 `HF_TOKEN` |
 

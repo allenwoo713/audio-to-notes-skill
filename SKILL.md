@@ -1,6 +1,6 @@
 ---
 name: audio-to-notes
-description: 将音频文件、已转录文档或 URL 转化为结构化笔记/纪要的本地工作流。内置多套可扩展的「提示词模板」（播客/文章深度笔记、会议纪要等）：自动完成听译（本地转录，无需 API key，可选 faster-whisper 或 sherpa-onnx SenseVoice 后端）、可选说话人分轨（sherpa-onnx，无需 torch/token）、可选情绪识别（emotion2vec+）、并套用选定模板的 SOP 生成最终产出。触发词：听译、转写、音频转笔记、语音转文字、会议纪要、播客笔记、把这段音频整理成笔记、用XX模板处理。
+description: 将音频文件、已转录文档或 URL 转化为结构化笔记/纪要的本地工作流。内置多套可扩展的「提示词模板」（播客/文章深度笔记、会议纪要等）：自动完成听译（本地转录，无需 API key，可选 SenseVoice、Qwen3-ASR 或 faster-whisper 后端）、可选说话人分轨（sherpa-onnx，无需 torch/token）、可选情绪识别（emotion2vec+）、并套用选定模板的 SOP 生成最终产出。触发词：听译、转写、音频转笔记、语音转文字、会议纪要、播客笔记、把这段音频整理成笔记、用XX模板处理。
 # 工具权限（同时兼容 WorkBuddy 与 CodeBuddy CLI / Codex 的 frontmatter 约定）。
 # 本 skill 仅需要：运行本地脚本（Bash）、读写项目文件。
 allowed-tools:
@@ -24,9 +24,9 @@ allowed-tools:
 
 ## 设计原则
 
-1. **本地优先、零 API key**：听译走 `scripts/transcribe.py`，两个可插拔后端——`sensevoice`（**默认**，sherpa-onnx，无 torch，中文/中英混说更强，本地基准比 whisper-small 快约 13 倍）与 `whisper`（faster-whisper CPU int8，英文/通用更强）。模型缓存或按需下载（见 `references/transcription.md`）。
+1. **本地优先、零 API key**：听译走 `scripts/transcribe.py`，三个本地后端：`sensevoice`（**默认**，sherpa-onnx，无 torch，中文/中英混说更强，本地基准比 whisper-small 快约 13 倍）、`qwen3-asr`（中文会议复核候选，0.6B INT8）与 `whisper`（faster-whisper CPU int8，英文/通用更强）。模型缓存或按需下载（见 `references/transcription.md`）。
 2. **模板即提示词**：每个 `templates/<id>.md` 自带 frontmatter 元数据 + 完整 SOP + Output Protocol。WorkBuddy 读取后**严格照其 SOP 执行**。
-3. **说话人识别：本地声学分轨为「可选、手动触发」，默认走 LLM 内容归属**。`scripts/diarize.py`（`sherpa` 引擎，pyannote 分割转 ONNX + 3D-Speaker 嵌入，**无需 torch/HF token**）**仅当用户显式要求「本地分轨 / 用声纹区分」或给出了具体人数（如「3 个人」→ `--num-speakers 3`）时才跑**——它慢（与音频时长成正比），识别的是「声纹身份」而非「角色」。其余情况（尤其播客/访谈/师生等角色从内容可辨）默认由 LLM 按内容把段落归属到「主持人/嘉宾」「提问方/回答方」等角色，或结合用户提供的参会者名单；无法确认者标 `（发言人待确认）` 或 `发言人A/B/C` 占位符。**绝不在无依据时臆测发言人身份。**
+3. **说话人识别：本地声学分轨为「可选、手动触发」，默认走 LLM 内容归属**。`scripts/diarize.py`（`sherpa` 引擎，pyannote 分割转 ONNX + 3D-Speaker 嵌入，**无需 torch/HF token**）**当用户要求「区分发言人 / 谁说了什么 / 按人标注」、点名声学分轨或给出了具体人数（如「3 个人」→ `--num-speakers 3`）时才跑**——它慢（与音频时长成正比），识别的是「声纹身份」而非「角色」。其余情况（尤其播客/访谈/师生等角色从内容可辨）默认由 LLM 按内容把段落归属到「主持人/嘉宾」「提问方/回答方」等角色，或结合用户提供的参会者名单；无法确认者标 `（发言人待确认）` 或 `发言人A/B/C` 占位符。**绝不在无依据时臆测发言人身份。**
 4. **情绪维度按需启用**：情绪是独立的声学任务（SenseVoice ONNX 已剥离情绪标签），由**可选**模块 `scripts/emotion.py`（emotion2vec+，9 类情绪）承担，不进默认听译路径；未装依赖时可让 LLM 仅凭文本推断情绪（弱于声学 SER）。
 5. **反幻觉、强溯源**：所有模板必须显式要求「每个事实/数字/引文可溯源到转录稿」「无法确认处标（不确定）」「未知字段填未知」。这是底线，模板 SOP 已内置，执行时不得打折。
 6. **可移植性铁律**：SKILL.md / references / scripts 内**禁止硬编码本机绝对路径**。模型位置只经环境变量或相对目录解析。
@@ -53,9 +53,11 @@ python scripts/transcribe.py --input "<音频路径>" --workdir "<工作目录>"
 # 转写同时一并做情绪识别（方案1：复用已解码波形，惰性 import funasr，默认路径仍零 torch）
 python scripts/transcribe.py --input "<音频路径>" --workdir "<工作目录>" --with-emotion
 ```
+**多人会议**：有原音且用户要求「区分发言人」时，在转写命令加 `--with-speakers`。需要比较另一种转写模型时可加 `--backend qwen3-asr`，安装见 [转写参考](references/transcription.md)。单独申请「给已转好的稿补发言人」时，直接用步骤 4 复用原音和 `segments.json`。分轨成功后使用 `transcript_timed_speaker.txt`，跳过重复的分轨步骤。自动聚类给出本录音中的匿名编号，参与人数已确认时才传 `--num-speakers N`。只要求逐字稿或发言人标注时，到此交付。
+
 **后端选择建议**：以中文或中英混说为主 → 默认 `sensevoice`；纯英文或需最高鲁棒性 → `--backend whisper`。
 依赖与模型下载详见 `references/transcription.md`（whisper 用 `faster-whisper`；sensevoice 用 `sherpa-onnx` + SenseVoice/silero-vad 模型）。
-产出位于 `<工作目录>/transcripts/`（两后端 schema 一致）：
+产出位于 `<工作目录>/transcripts/`（各后端 schema 一致）：
 - `segments.json`：段落级 `{start,end,text}`（供分轨与精确定位）
 - `transcript_full.txt`：纯全文
 - `transcript_timed.txt`：`[mm:ss - mm:ss] 文本`（供分节映射与人读）
@@ -70,7 +72,7 @@ python scripts/transcribe.py --input "<音频路径>" --workdir "<工作目录>"
 ### 4. 说话人分轨（可选、手动触发；默认用 LLM 内容归属）
 
 **默认不做本地声学分轨。** 以下任一条件成立才跑 `scripts/diarize.py`（默认 `sherpa` 引擎，无需 torch/token）：
-- 用户显式要求「本地分轨 / 用声纹区分说话人」；
+- 用户要求区分发言人、按人标注、知道谁说了什么或显式要求声学分轨；
 - 用户给出了已知说话人数（如「3 个人」）→ 直接 `--num-speakers 3`，**不要 +1 留余量**（多设 1 类反而易把真实说话人拆成两类，造出假的第 N 人）。
 
 否则（模板 `requires_speakers: true` 但无本地分轨需求）：由 LLM 按内容把段落归属到角色（主持人/嘉宾、提问方/回答方等），或结合用户提供的参会者名单；无法确认者标 `（发言人待确认）` 或 `发言人A/B/C` 占位符。**绝不在无依据时臆测发言人身份。**
@@ -82,7 +84,7 @@ python scripts/diarize.py --segments "<工作目录>/transcripts/segments.json" 
   [--num-speakers <已知人数>]
 ```
 - 可选回退引擎：`--engine pyannote --token $HF_TOKEN`（需 torch + 接受协议）。
-- 若模型/依赖不可用或运行失败：回退到上面的 LLM 归属 + 占位符方案，并向用户说明。
+- 若模型/依赖不可用或运行失败：交付已有文本并说明声学分轨失败。需要说话人标注的任务将未确认段标为待确认。
 
 ### 4.5 情绪识别（可选；模板含情绪维度 / 用户点名要情绪时）
 - **合并到转写（推荐，方案1）**：转写时加 `--with-emotion`，复用已解码波形直接跑 emotion2vec+，单进程、零二次 ffmpeg 解码；未装 `funasr` 时优雅跳过、保留转写结果。见步骤 2 的命令。
