@@ -91,6 +91,20 @@ def test_manifest_mismatch_on_param_change():
         assert transcribe._manifest_matches(mp, _args(language="en"), probe) is False
 
 
+def test_qwen_cache_uses_selected_model_directory():
+    args = _args(backend="qwen3-asr")
+    with tempfile.TemporaryDirectory() as td:
+        probe = os.path.join(td, "audio.wav")
+        open(probe, "w").close()
+        args.qwen_model_dir = os.path.join(td, "model-one")
+        manifest = os.path.join(td, "manifest.json")
+        with open(manifest, "w") as f:
+            json.dump(transcribe._manifest_entry(args, probe), f)
+        assert transcribe._manifest_matches(manifest, args, probe)
+        args.qwen_model_dir = os.path.join(td, "model-two")
+        assert not transcribe._manifest_matches(manifest, args, probe)
+
+
 def test_manifest_missing_file_returns_false():
     with tempfile.TemporaryDirectory() as td:
         probe = os.path.join(td, "probe.txt")

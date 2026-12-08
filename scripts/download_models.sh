@@ -155,6 +155,12 @@ download_file "$REPO/speaker-segmentation-models/$SEG_TARBALL" "$SEG_TB" || over
 extract_tar "$SEG_TB" "$SEG_DIR" || overall=1
 download_file "$EMB_URL" "$SEG_DIR/$EMB_FILE" || overall=1
 
+if [ "${WITH_QWEN:-0}" = 1 ]; then
+  QWEN_PACK="sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25"
+  download_file "$REPO/asr-models/$QWEN_PACK.tar.bz2" "$MODEL_ROOT/$QWEN_PACK.tar.bz2" || overall=1
+  extract_tar "$MODEL_ROOT/$QWEN_PACK.tar.bz2" "$MODEL_ROOT/$QWEN_PACK" || overall=1
+fi
+
 # ---- 3. whisper（可选；faster-whisper 通常自带下载，这里给 curl 兜底）------
 # 默认不下载（体积大）。如需，取消下一行注释并改 size：
 # WHISPER_SIZE="small"; WH_TB="$MODEL_ROOT/_asr_models/faster-whisper-$WHISPER_SIZE"

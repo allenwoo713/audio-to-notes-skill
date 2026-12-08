@@ -4,13 +4,18 @@
 
 这是一个 [WorkBuddy](https://www.codebuddy.cn/) skill：AI 读取 `SKILL.md` 后按其编排流程执行「听译 → （可选）分轨/情绪 → 套用模板 → 产出笔记」。核心是**模板化**：同一段听译文字，套用不同的「提示词模板」就能产出不同形态的产物（播客深度笔记、会议纪要、待办清单……）。新增一种产出形态 = 新增一个 `templates/*.md`，无需改动主逻辑。
 
+## 只给一份会议录音
+
+多人逐字稿可以直接使用单个 MP3/M4A。安装依赖和模型后运行 `python scripts/meeting.py --input meeting.mp3 --workdir out --backend both`，对同一时间段保存两份本地听写供 Box 校订。程序从声音估算人数，争议片段可以回听。详见[会议逐字稿](references/meeting-transcript.md)。
+
 ## 特性
 
 - **本地优先、零 API key**：听译、分轨、情绪全部在本机 CPU 完成，隐私可控。
 - **可插拔 ASR 后端**：
   - `sensevoice`（**默认**）—— sherpa-onnx SenseVoice（ONNX，无 torch），中文/中英混说更强；本地基准比 whisper-small **快约 13 倍**（同一 15 分钟片段 RTF 0.04 vs 0.52）。
+  - `qwen3-asr` 使用本地 Qwen3-ASR-0.6B INT8，可对照 SenseVoice 复核中文会议。
   - `whisper` —— faster-whisper（CPU int8），英文/通用更鲁棒。
-- **说话人区分（可选、手动触发）**：默认由 LLM 按内容归属角色；仅当显式要求「本地分轨」或给出人数时才跑声学分轨 `diarize.py`（sherpa-onnx，无需 torch / HF token）。
+- **说话人区分（可选、手动触发）**：会议逐字稿从原音生成匿名发言人和每轮时间；给已有稿补声学分轨可单独运行 `diarize.py`（sherpa-onnx，无需 torch / HF token）。
 - **情绪识别（可选）**：`emotion2vec+`（默认 `_large`，9 类情绪），转写时加 `--with-emotion` 可复用已解码波形一并打标。
 - **多输入**：本地音频/视频文件、已转录文档/纯文本、音频直链或网页 URL。
 - **可移植**：脚本与文档中**不硬编码任何本机绝对路径**，模型位置经环境变量或相对目录解析。
@@ -70,6 +75,10 @@ python scripts/transcribe.py --input "talk.mp3" --workdir "./out" --backend whis
 # 2) 听译 + 情绪一并标注（复用波形，惰性 import funasr）
 python scripts/transcribe.py --input "podcast.mp3" --workdir "./out" --with-emotion
 
+# 多人会议：用 Qwen3-ASR 复核文字，并用声学模型标注发言人
+# 先按 references/transcription.md 准备 Qwen 模型及分轨模型；普通 SenseVoice 也支持 --with-speakers
+python scripts/transcribe.py --input "meeting.m4a" --workdir "./out-meeting" --backend qwen3-asr --with-speakers
+
 # 3) 说话人分轨（可选，声学；已知人数就显式给 --num-speakers）
 python scripts/diarize.py --segments "./out/transcripts/segments.json" \
     --audio "podcast.mp3" --out "./out/transcripts/transcript_timed_speaker.txt" --num-speakers 3
@@ -79,7 +88,7 @@ python scripts/fetch_input.py --url "https://example.com/ep01.mp3" --workdir "./
 
 ```
 
-听译产物（两后端 schema 一致）：
+听译产物（各后端 schema 一致）：
 
 - `segments.json` —— 段落级 `[{start, end, text}]`
 - `transcript_full.txt` —— 纯全文

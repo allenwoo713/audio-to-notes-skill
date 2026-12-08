@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Local speech-to-text. No API key required. Two pluggable backends:
+"""Local speech-to-text. No API key required. Three pluggable backends:
 
   --backend sensevoice  (default)  sherpa-onnx SenseVoice (ONNX, CPU, no torch).
                                    Stronger on Chinese / zh-en code-switch;
                                    ~13x faster than whisper-small on the same 15-min
                                    clip in our local benchmark (RTF 0.04 vs 0.52).
+  --backend qwen3-asr              Qwen3-ASR 0.6B INT8 with the same local VAD.
   --backend whisper                faster-whisper (CPU int8). Transformer ASR,
                                    self-segmenting, strong on English.
                                    segments via silero-VAD. NOTE: sherpa-onnx strips
@@ -154,42 +155,61 @@ def _find_file(arg_val, env_name, skill_dir, subname, filename):
     return None
 
 
-def run_sensevoice(args, wav_path, skill_dir):
-    try:
-        import sherpa_onnx  # noqa
-        import numpy as np
-    except Exception as e:
-        sys.stderr.write(
-            "\n[transcribe] sherpa-onnx 未安装：%s\n"
-            "[transcribe] 启用 SenseVoice 后端：pip install sherpa-onnx\n"
-            "[transcribe] 并按 references/transcription.md 下载 SenseVoice 与 silero-vad 模型。\n" % e
-        )
-        sys.exit(2)
+QWEN_PACK = "sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25"
 
+
+def qwen_model_dir(args):
+    override = args.qwen_model_dir or os.environ.get("A2N_QWEN_MODEL_DIR")
+    default = os.path.join(os.path.dirname(os.path.dirname(__file__)), "models", QWEN_PACK)
+    return os.path.realpath(os.path.expanduser(override or default))
+
+
+def make_qwen_recognizer(args, sherpa):
+    folder = qwen_model_dir(args)
+    files = ["conv_frontend.onnx", "encoder.int8.onnx", "decoder.int8.onnx",
+             "tokenizer/vocab.json", "tokenizer/merges.txt", "tokenizer/tokenizer_config.json"]
+    missing = [name for name in files if not os.path.isfile(os.path.join(folder, name))]
+    if missing:
+        raise SystemExit(f"[transcribe] Qwen3-ASR 模型不完整（{folder}）：{', '.join(missing)}。"
+                         "请按 references/transcription.md 下载模型。")
+    if not hasattr(sherpa.OfflineRecognizer, "from_qwen3_asr"):
+        raise SystemExit("[transcribe] Qwen3-ASR 需要支持此模型的 sherpa-onnx，已验证版本为 1.13.8。")
+    return sherpa.OfflineRecognizer.from_qwen3_asr(
+        conv_frontend=os.path.join(folder, "conv_frontend.onnx"),
+        encoder=os.path.join(folder, "encoder.int8.onnx"),
+        decoder=os.path.join(folder, "decoder.int8.onnx"),
+        tokenizer=os.path.join(folder, "tokenizer"), num_threads=getattr(args, "threads", min(4, os.cpu_count() or 1)),
+        max_total_len=1024, max_new_tokens=256)
+
+
+def make_sensevoice_recognizer(args, skill_dir, sherpa):
     sv_model = _find_file(args.sensevoice_model, "A2N_SENSEVOICE_DIR", skill_dir,
                           "sherpa-onnx-sense-voice", "model.int8.onnx")
     sv_tokens = _find_file(args.sensevoice_tokens, "A2N_SENSEVOICE_DIR", skill_dir,
                            "sherpa-onnx-sense-voice", "tokens.txt")
-    vad_model = _find_file(args.vad_model, "A2N_VAD_MODEL", skill_dir,
-                           "silero-vad", "silero_vad.onnx")
-    missing = [n for n, v in [("SenseVoice model.int8.onnx", sv_model),
-                              ("SenseVoice tokens.txt", sv_tokens),
-                              ("silero_vad.onnx", vad_model)] if not v]
-    if missing:
-        sys.stderr.write(
-            "\n[transcribe] 缺少 SenseVoice/VAD 模型文件：%s\n"
-            "[transcribe] 下载方法见 references/transcription.md『SenseVoice 后端』；"
-            "或用 --sensevoice-model/--sensevoice-tokens/--vad-model 显式指定，"
-            "或设 A2N_SENSEVOICE_DIR / A2N_VAD_MODEL。\n" % ", ".join(missing)
-        )
+    if not sv_model or not sv_tokens:
+        sys.stderr.write("[transcribe] 缺少 SenseVoice 模型或 tokens.txt。请按 references/transcription.md 下载。\n")
         sys.exit(2)
-
-    print(f"[transcribe] backend=sensevoice\n  asr={sv_model}\n  vad={vad_model}", flush=True)
-    recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
+    return sherpa.OfflineRecognizer.from_sense_voice(
         model=sv_model, tokens=sv_tokens, use_itn=True,
-        num_threads=max(1, os.cpu_count() or 4),
-    )
+        num_threads=getattr(args, "threads", max(1, os.cpu_count() or 4)))
 
+
+def run_sherpa_asr(args, wav_path, skill_dir):
+    try:
+        import sherpa_onnx
+    except ImportError as exc:
+        sys.stderr.write(f"[transcribe] sherpa-onnx 不可用：{exc}\n")
+        sys.exit(2)
+    vad_model = _find_file(args.vad_model, "A2N_VAD_MODEL", skill_dir, "silero-vad", "silero_vad.onnx")
+    if not vad_model:
+        sys.stderr.write("[transcribe] 缺少 silero_vad.onnx，请下载后设置 --vad-model。\n")
+        sys.exit(2)
+    print(f"[transcribe] backend={args.backend} vad={vad_model}", flush=True)
+    if args.backend == "qwen3-asr":
+        recognizer = make_qwen_recognizer(args, sherpa_onnx)
+    else:
+        recognizer = make_sensevoice_recognizer(args, skill_dir, sherpa_onnx)
     audio, sr = read_wav_f32(wav_path)
     if sr != 16000:
         sys.stderr.write(f"[transcribe] 期望 16k，实际 {sr}Hz；请确认 ffmpeg 转码。\n")
@@ -198,6 +218,8 @@ def run_sensevoice(args, wav_path, skill_dir):
     vad_cfg.silero_vad.model = vad_model
     vad_cfg.silero_vad.min_silence_duration = 0.25
     vad_cfg.silero_vad.min_speech_duration = 0.25
+    if args.backend == "qwen3-asr":
+        vad_cfg.silero_vad.max_speech_duration = 20
     vad_cfg.sample_rate = 16000
     vad = sherpa_onnx.VoiceActivityDetector(vad_cfg, buffer_size_in_seconds=100)
 
@@ -242,7 +264,7 @@ def run_sensevoice(args, wav_path, skill_dir):
 def _manifest_entry(args, input_path):
     """Describe this transcription run so we can detect stale cache reuse."""
     exists = os.path.isfile(input_path)
-    return {
+    entry = {
         "input": os.path.abspath(input_path),
         "input_size": os.path.getsize(input_path) if exists else None,
         "input_mtime": os.path.getmtime(input_path) if exists else None,
@@ -252,6 +274,9 @@ def _manifest_entry(args, input_path):
         "with_emotion": bool(args.with_emotion),
         "emotion_model": args.emotion_model,
     }
+    if args.backend == "qwen3-asr":
+        entry["qwen_model_dir"] = qwen_model_dir(args)
+    return entry
 
 
 def _manifest_matches(manifest_path, args, input_path):
@@ -295,14 +320,17 @@ def main():
     ap = argparse.ArgumentParser(description="Local speech-to-text (pluggable backend)")
     ap.add_argument("--input", required=True, help="audio/video file path")
     ap.add_argument("--workdir", required=True, help="transcripts go to <workdir>/transcripts/")
-    ap.add_argument("--backend", default="sensevoice", choices=["whisper", "sensevoice"],
-                    help="sensevoice (default, ~13x faster on zh) | whisper (faster-whisper small)")
+    ap.add_argument("--backend", default="sensevoice", choices=["whisper", "sensevoice", "qwen3-asr"],
+                    help="sensevoice (default) | qwen3-asr (local INT8) | whisper (faster-whisper)")
     ap.add_argument("--model", default="small", help="faster-whisper size (whisper backend only)")
     ap.add_argument("--language", default="zh", help="ISO code, e.g. zh / en (whisper backend)")
     ap.add_argument("--model-dir", default=None, help="explicit faster-whisper model dir")
     ap.add_argument("--sensevoice-model", default=None, help="SenseVoice model.int8.onnx path (or its dir)")
     ap.add_argument("--sensevoice-tokens", default=None, help="SenseVoice tokens.txt path (or its dir)")
-    ap.add_argument("--vad-model", default=None, help="silero_vad.onnx path (sensevoice backend)")
+    ap.add_argument("--qwen-model-dir", help="extracted Qwen3-ASR INT8 directory")
+    ap.add_argument("--with-speakers", action="store_true", help="run local acoustic diarization after ASR")
+    ap.add_argument("--num-speakers", type=int, help="known speaker count for --with-speakers; omit to estimate")
+    ap.add_argument("--vad-model", default=None, help="silero_vad.onnx path (sensevoice and qwen3-asr)")
     ap.add_argument("--device", default="cpu", help="whisper: cpu (default) / cuda")
     ap.add_argument("--compute-type", default="int8", help="whisper: int8 (default) / float16 / float32")
     ap.add_argument("--force", action="store_true", help="re-transcribe even if segments.json exists")
@@ -313,6 +341,8 @@ def main():
                     help="--with-emotion 时使用的 emotion2vec+ 模型 id（默认 _large ~1.94GB；可选 _base ~1.12GB / _seed）。"
                          "运行时间相近，large 情绪分布更合理（见 compare_emotion.py）。")
     args = ap.parse_args()
+    if args.num_speakers is not None and (not args.with_speakers or args.num_speakers < 1):
+        ap.error("--num-speakers requires --with-speakers and a positive speaker count")
 
     skill_dir = os.path.dirname(os.path.abspath(__file__))
     out_dir = os.path.join(args.workdir, "transcripts")
@@ -345,8 +375,8 @@ def main():
             print("[transcribe] 转码为 16kHz 单声道 WAV ...", flush=True)
             to_wav(args.input, wav_path, ffmpeg)
 
-            if args.backend == "sensevoice":
-                segments = run_sensevoice(args, wav_path, skill_dir)
+            if args.backend in ("sensevoice", "qwen3-asr"):
+                segments = run_sherpa_asr(args, wav_path, skill_dir)
             else:
                 segments = run_whisper(args, wav_path, skill_dir)
 
@@ -377,6 +407,14 @@ def main():
     total = segments[-1]["end"] if segments else 0
     print(f"[transcribe] 全文约 {len(full)} 字，时长约 {fmt_ts(total)}。"
           f" 产物：{out_dir}/{{segments.json, transcript_full.txt, transcript_timed.txt}}", flush=True)
+
+    if args.with_speakers:
+        speaker_out = os.path.join(out_dir, "transcript_timed_speaker.txt")
+        command = [sys.executable, os.path.join(skill_dir, "diarize.py"),
+                   "--segments", seg_path, "--audio", args.input, "--out", speaker_out]
+        if args.num_speakers is not None:
+            command.extend(["--num-speakers", str(args.num_speakers)])
+        subprocess.run(command, check=True)
 
 
 if __name__ == "__main__":

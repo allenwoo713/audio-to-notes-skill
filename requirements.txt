@@ -30,3 +30,7 @@ sherpa-onnx>=1.10.0,<2.0          # SenseVoice(int8) 转写 + silero-VAD 分段 
 # 默认分轨用 sherpa（见 §2），仅当显式要 pyannote 时才需要以下依赖。
 # torch
 # pyannote.audio>=3.1
+
+# Audio-only speaker turns, clustering and local inference used by scripts/meeting.py
+scipy>=1.10,<2
+onnxruntime>=1.17,<2
