@@ -4,6 +4,10 @@
 
 这是一个 [WorkBuddy](https://www.codebuddy.cn/) skill：AI 读取 `SKILL.md` 后按其编排流程执行「听译 → （可选）分轨/情绪 → 套用模板 → 产出笔记」。核心是**模板化**：同一段听译文字，套用不同的「提示词模板」就能产出不同形态的产物（播客深度笔记、会议纪要、待办清单……）。新增一种产出形态 = 新增一个 `templates/*.md`，无需改动主逻辑。
 
+## 只给一份会议录音
+
+多人逐字稿可以直接使用单个 MP3/M4A。安装依赖和模型后运行 `python scripts/meeting.py --input meeting.mp3 --workdir out --backend both`，对同一时间段保存两份本地听写供 Box 校订。程序从声音估算人数，争议片段可以回听。详见[会议逐字稿](references/meeting-transcript.md)。
+
 ## 特性
 
 - **本地优先、零 API key**：听译、分轨、情绪全部在本机 CPU 完成，隐私可控。

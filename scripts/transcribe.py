@@ -178,7 +178,7 @@ def make_qwen_recognizer(args, sherpa):
         conv_frontend=os.path.join(folder, "conv_frontend.onnx"),
         encoder=os.path.join(folder, "encoder.int8.onnx"),
         decoder=os.path.join(folder, "decoder.int8.onnx"),
-        tokenizer=os.path.join(folder, "tokenizer"), num_threads=min(4, os.cpu_count() or 1),
+        tokenizer=os.path.join(folder, "tokenizer"), num_threads=getattr(args, "threads", min(4, os.cpu_count() or 1)),
         max_total_len=1024, max_new_tokens=256)
 
 
@@ -192,7 +192,7 @@ def make_sensevoice_recognizer(args, skill_dir, sherpa):
         sys.exit(2)
     return sherpa.OfflineRecognizer.from_sense_voice(
         model=sv_model, tokens=sv_tokens, use_itn=True,
-        num_threads=max(1, os.cpu_count() or 4))
+        num_threads=getattr(args, "threads", max(1, os.cpu_count() or 4)))
 
 
 def run_sherpa_asr(args, wav_path, skill_dir):
