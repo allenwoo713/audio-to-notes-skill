@@ -492,7 +492,28 @@ def main():
     parser.add_argument(
         "--backend", choices=("sensevoice", "qwen3-asr", "both"), default="sensevoice"
     )
-    parser.add_argument("--num-speakers", type=int)
+    parser.add_argument(
+        "--num-speakers",
+        type=int,
+        help="Exact total only when everyone in the recording is known",
+    )
+    parser.add_argument(
+        "--main-speaker",
+        action="append",
+        default=[],
+        help="Possible main participant; repeatable, never sets the cluster count",
+    )
+    parser.add_argument(
+        "--start-seconds",
+        type=float,
+        default=0.0,
+        help="Start of excerpt on the original audio clock",
+    )
+    parser.add_argument(
+        "--end-seconds",
+        type=float,
+        help="Exclusive end of excerpt on the original audio clock",
+    )
     parser.add_argument("--threads", type=int, default=min(4, os.cpu_count() or 1))
     parser.add_argument("--workers", type=int, choices=range(1, 5), default=1)
     parser.add_argument("--vad-model")
@@ -501,9 +522,32 @@ def main():
     parser.add_argument("--qwen-model-dir")
     parser.add_argument("--sensevoice-model")
     parser.add_argument("--sensevoice-tokens")
+    parser.add_argument(
+        "--review-command",
+        nargs=argparse.REMAINDER,
+        help="Run a JSON stdin/stdout context reviewer after both ASRs; specify last",
+    )
     args = parser.parse_args()
+    if args.review_command is not None and (
+        not args.review_command or args.backend != "both"
+    ):
+        parser.error(
+            "--review-command requires --backend both and a reviewer executable"
+        )
     if args.threads < 1 or (args.num_speakers is not None and args.num_speakers < 1):
         parser.error("threads and known speaker count must be positive")
+    if (
+        not np.isfinite(args.start_seconds)
+        or args.start_seconds < 0
+        or (
+            args.end_seconds is not None
+            and (
+                not np.isfinite(args.end_seconds)
+                or args.end_seconds <= args.start_seconds
+            )
+        )
+    ):
+        parser.error("Invalid source interval")
     scripts = Path(__file__).resolve().parent
     model_dir = str(scripts.parent / "models" / "diar")
     seg = diarize._resolve(
@@ -540,6 +584,11 @@ def main():
         "emb_sha256": digest(emb),
         "num_speakers": args.num_speakers,
     }
+    if args.start_seconds or args.end_seconds is not None:
+        signature["source_interval_samples"] = [
+            round(args.start_seconds * 16000),
+            round(args.end_seconds * 16000) if args.end_seconds is not None else None,
+        ]
     # Independent inputs and clustering options cannot collide in the shared cache.
     key = hashlib.sha256(json.dumps(signature, sort_keys=True).encode()).hexdigest()
     work = Path(args.workdir) / "meeting" / key
@@ -551,6 +600,13 @@ def main():
         transcribe.to_wav(args.input, wav, transcribe.find_ffmpeg())
         audio = PcmAudio(wav)
         resources.callback(audio.close)
+        if "source_interval_samples" in signature:
+            start, end = signature["source_interval_samples"]
+            if start >= len(audio) or (
+                end is not None and (end <= start or end > len(audio))
+            ):
+                parser.error("Excerpt outside decoded source audio")
+            audio.samples = audio.samples[start:end]
         run(
             audio,
             args,
@@ -627,6 +683,11 @@ def run(
         turns.sort(key=lambda t: (t["start"], t["end"]))
         for i, turn in enumerate(turns):
             turn["index"] = i
+    offset = signature.get("source_interval_samples", [0])[0] / 16000
+    if offset:
+        for row in turns:
+            row["start"] = round(row["start"] + offset, 3)
+            row["end"] = round(row["end"] + offset, 3)
     provenance = dict(
         signature,
         engines=fingerprints,
@@ -646,6 +707,18 @@ def run(
             or not s["text"]
         ]
     publish(out, turns, issues, provenance)
+    if args.backend == "both":
+        from context_review import finalize, prepare
+
+        directory = prepare(out / "turns.json", args.main_speaker)
+        print(
+            f"[meeting] Machine draft ready; review context packets in {directory}",
+            flush=True,
+        )
+        if args.review_command:
+            edition = finalize(directory, directory / "responses", args.review_command)
+            print(edition / "reading.md", flush=True)
+            return
     print(out / "transcript.md", flush=True)
 
 
