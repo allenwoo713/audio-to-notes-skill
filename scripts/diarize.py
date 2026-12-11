@@ -100,6 +100,21 @@ def _resolve(arg_val, env_name, filenames, extra_dirs=None):
 # --------------------------------------------------------------------------- #
 # engine: sherpa-onnx
 # --------------------------------------------------------------------------- #
+def sherpa_config(seg_model, emb_model, nt, count, threshold):
+    import sherpa_onnx
+    return sherpa_onnx.OfflineSpeakerDiarizationConfig(
+        segmentation=sherpa_onnx.OfflineSpeakerSegmentationModelConfig(
+            pyannote=sherpa_onnx.OfflineSpeakerSegmentationPyannoteModelConfig(model=seg_model),
+            num_threads=nt,
+        ),
+        embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=emb_model, num_threads=nt),
+        clustering=sherpa_onnx.FastClusteringConfig(
+            num_clusters=count, threshold=threshold),
+        min_duration_on=0.3,
+        min_duration_off=0.5,
+    )
+
+
 def diarize_sherpa(args):
     try:
         import sherpa_onnx  # noqa
@@ -131,17 +146,7 @@ def diarize_sherpa(args):
     # 若不显式传入，sherpa 默认按 1（单线程）跑，CPU 大核几乎闲置 → 长音频分轨极慢。
     # 旧版仅设 OMP_NUM_THREADS 环境变量无效（sherpa 不读该变量），此处必须落到 config。
     nt = args.num_threads or int(os.environ.get("A2N_DIAR_THREADS", os.cpu_count() or 4))
-    cfg = sherpa_onnx.OfflineSpeakerDiarizationConfig(
-        segmentation=sherpa_onnx.OfflineSpeakerSegmentationModelConfig(
-            pyannote=sherpa_onnx.OfflineSpeakerSegmentationPyannoteModelConfig(model=seg_model),
-            num_threads=nt,
-        ),
-        embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=emb_model, num_threads=nt),
-        clustering=sherpa_onnx.FastClusteringConfig(
-            num_clusters=args.num_speakers, threshold=args.cluster_threshold),
-        min_duration_on=0.3,
-        min_duration_off=0.5,
-    )
+    cfg = sherpa_config(seg_model, emb_model, nt, args.num_speakers, args.cluster_threshold)
     sys.stderr.write("[diarize] sherpa 引擎线程数 num_threads=%d\n" % nt)
     if not cfg.validate():
         sys.stderr.write("[diarize] 配置校验失败：请检查模型文件是否存在且匹配。\n")

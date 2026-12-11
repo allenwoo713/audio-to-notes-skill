@@ -45,6 +45,8 @@ allowed-tools:
 
 ### 仅凭原音生成多人会议逐字稿
 
+若要求在自己电脑上完成校订和观点提炼，或要对比 Community-1、SpeechBrain 本人参考和 Apple Silicon MLX，使用[全本地运行说明](references/meeting-transcript.md#全本地运行与模型对比)。
+
 收到会议录音、会议音视频或可下载的原件链接，用户希望保留原话、按人标注或获得校核稿时，先按步骤 1 取原件，再按 [会议逐字稿](references/meeting-transcript.md) 运行 `scripts/meeting.py`。这个入口从同一份音频生成声学轮次、匿名发言人、起止时间与识别文本，可选择两个本地模型逐段核对。双模型听写使用 `--backend both`。当前助手逐包阅读前后文、校订两稿、保存答复，再运行 `scripts/context_review.py` 生成可读稿和核查记录。原件时间、旁人、重叠及无法归属的声音均须保留。要求会议纪要时可接步骤 3；要求逐字稿时直接交稿。
 
 ### 2. 文字化（仅音频/音频 URL 需要）

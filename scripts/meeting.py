@@ -20,6 +20,7 @@ import numpy as np
 import diarize
 import transcribe
 import meeting_words
+import local_acoustics
 
 
 def atomic_text(path, text):
@@ -50,6 +51,7 @@ def digest(path):
 def detect(audio, model_path, threads):
     import onnxruntime as rt
 
+    rt.disable_telemetry_events()
     options = rt.SessionOptions()
     options.intra_op_num_threads = threads
     options.inter_op_num_threads = 1
@@ -278,6 +280,8 @@ def timestamp(t):
 
 
 def model_fingerprint(args, scripts, backend):
+    if backend == "qwen3-asr" and args.qwen_runtime == "mlx":
+        return local_acoustics.mlx_fingerprint(args.qwen_model_dir, digest)
     if backend == "sensevoice":
         files = [
             transcribe._find_file(
@@ -298,6 +302,7 @@ def model_fingerprint(args, scripts, backend):
             folder / name
             for name in ("conv_frontend.onnx", "encoder.int8.onnx", "decoder.int8.onnx")
         ]
+        files += sorted(folder.glob("*.onnx.data*"))
         required = ("vocab.json", "merges.txt", "tokenizer_config.json")
         if not all((folder / "tokenizer" / f).is_file() for f in required):
             raise SystemExit("Missing Qwen tokenizer. See references/transcription.md")
@@ -326,7 +331,10 @@ def decode(audio, turns, args, scripts, work, backend, fingerprint):
         part = cache / f"{index:06d}.json"
         if part.exists():
             return json.loads(part.read_text(encoding="utf-8"))
-        if not hasattr(local, "recognizer"):
+        mlx = backend == "qwen3-asr" and args.qwen_runtime == "mlx"
+        if mlx and not hasattr(local, "recognizer"):
+            local.recognizer = local_acoustics.load_mlx(args.qwen_model_dir)
+        elif not hasattr(local, "recognizer"):
             local.recognizer = (
                 transcribe.make_sensevoice_recognizer(args, str(scripts), sherpa_onnx)
                 if backend == "sensevoice"
@@ -334,12 +342,18 @@ def decode(audio, turns, args, scripts, work, backend, fingerprint):
             )
         texts = []
         for turn in turns[index : index + 16]:
-            stream = local.recognizer.create_stream()
             samples = audio[round(turn["start"] * 16000) : round(turn["end"] * 16000)]
             # Very short fragments are retained for review, not expanded into adjoining speakers.
             if len(samples) < 4000:
                 texts.append({"text": ""})
                 continue
+            if mlx:
+                result = local.recognizer.generate(
+                    samples, max_tokens=256, temperature=0.0, verbose=False
+                )
+                texts.append({"text": result.text.strip()})
+                continue
+            stream = local.recognizer.create_stream()
             stream.accept_waveform(16000, samples)
             local.recognizer.decode_stream(stream)
             result = stream.result
@@ -516,6 +530,34 @@ def main():
     )
     parser.add_argument("--threads", type=int, default=min(4, os.cpu_count() or 1))
     parser.add_argument("--workers", type=int, choices=range(1, 5), default=1)
+    engines_group = parser.add_mutually_exclusive_group()
+    engines_group.add_argument(
+        "--diarizer",
+        choices=("spectral", "sherpa"),
+        help="ONNX acoustic clustering (default: spectral)",
+    )
+    engines_group.add_argument(
+        "--pyannote-dir",
+        type=Path,
+        help="Use a local Community-1 pipeline for diarization",
+    )
+    parser.add_argument("--qwen-runtime", choices=("onnx", "mlx"), default="onnx")
+    parser.add_argument(
+        "--self-reference",
+        type=Path,
+        help="Reference recording of yourself for local candidate matching",
+    )
+    parser.add_argument(
+        "--speechbrain-dir",
+        type=Path,
+        help="Downloaded SpeechBrain ECAPA VoxCeleb directory",
+    )
+    parser.add_argument(
+        "--self-threshold",
+        type=float,
+        default=0.50,
+        help="Minimum cosine score for a candidate",
+    )
     parser.add_argument("--vad-model")
     parser.add_argument("--seg-model")
     parser.add_argument("--emb-model")
@@ -528,6 +570,18 @@ def main():
         help="Run a JSON stdin/stdout context reviewer after both ASRs; specify last",
     )
     args = parser.parse_args()
+    if args.qwen_runtime == "mlx" and (
+        args.backend == "sensevoice" or args.workers != 1
+    ):
+        parser.error("MLX needs a Qwen backend and a single worker")
+    if bool(args.self_reference) != bool(args.speechbrain_dir):
+        parser.error("--self-reference and --speechbrain-dir are used together")
+    if not -1 <= args.self_threshold <= 1:
+        parser.error("--self-threshold must be a cosine score between -1 and 1")
+    if args.pyannote_dir and not (args.pyannote_dir / "config.yaml").is_file():
+        parser.error(
+            "--pyannote-dir requires a downloaded Community-1 pipeline with config.yaml"
+        )
     if args.review_command is not None and (
         not args.review_command or args.backend != "both"
     ):
@@ -562,7 +616,7 @@ def main():
         ["3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx"],
         [model_dir],
     )
-    if not seg or not emb:
+    if not args.pyannote_dir and (not seg or not emb):
         parser.error(
             "Set up acoustic models with scripts/download_models.sh or supply --seg-model and --emb-model."
         )
@@ -580,10 +634,21 @@ def main():
     signature = {
         "pipeline": 4,
         "audio_sha256": digest(args.input),
-        "seg_sha256": digest(seg),
-        "emb_sha256": digest(emb),
-        "num_speakers": args.num_speakers,
     }
+    if args.pyannote_dir:
+        from importlib.metadata import version
+
+        signature["community1"] = {
+            "version": version("pyannote.audio"),
+            "files": local_acoustics.snapshot(args.pyannote_dir, digest),
+        }
+    else:
+        signature.update(seg_sha256=digest(seg), emb_sha256=digest(emb))
+    signature["num_speakers"] = args.num_speakers
+    if args.diarizer == "sherpa":
+        from importlib.metadata import version
+
+        signature["sherpa_clustering"] = version("sherpa-onnx")
     if args.start_seconds or args.end_seconds is not None:
         signature["source_interval_samples"] = [
             round(args.start_seconds * 16000),
@@ -629,13 +694,22 @@ def run(
         spans = json.loads(cache.read_text())["spans"]
     else:
         print("[meeting] finding speaker changes from audio", flush=True)
-        spans = label_audio(
-            audio,
-            detect(audio, seg, args.threads),
-            emb,
-            args.num_speakers,
-            args.threads,
-        )
+        if args.pyannote_dir:
+            spans = local_acoustics.community_spans(
+                audio, args.pyannote_dir, args.num_speakers, args.threads
+            )
+        elif args.diarizer == "sherpa":
+            spans = local_acoustics.sherpa_spans(
+                audio, seg, emb, args.num_speakers, args.threads
+            )
+        else:
+            spans = label_audio(
+                audio,
+                detect(audio, seg, args.threads),
+                emb,
+                args.num_speakers,
+                args.threads,
+            )
         atomic_text(cache, json_text({"source": signature, "spans": spans}))
     contextual = "sensevoice" in engines
     windows = (
@@ -707,6 +781,11 @@ def run(
             or not s["text"]
         ]
     publish(out, turns, issues, provenance)
+    if args.self_reference:
+        from self_voice import match_reference
+
+        matches = match_reference(out, audio, spans, offset, args)
+        print(f"[meeting] Local voice candidates: {matches}", flush=True)
     if args.backend == "both":
         from context_review import finalize, prepare
 
