@@ -1,6 +1,6 @@
 ---
 name: audio-to-notes
-description: 将音频文件、已转录文档或 URL 转化为结构化笔记/纪要的本地工作流。仅给会议原音时可直接生成分人、带时间点的逐字稿与双模型校订材料。内置多套可扩展的「提示词模板」（播客/文章深度笔记、会议纪要等）：自动完成听译（本地转录，无需 API key，可选 SenseVoice、Qwen3-ASR 或 faster-whisper 后端）、可选说话人分轨（sherpa-onnx，无需 torch/token）、可选情绪识别（emotion2vec+）、并套用选定模板的 SOP 生成最终产出。触发词：听译、转写、音频转笔记、语音转文字、会议纪要、播客笔记、把这段音频整理成笔记、用XX模板处理。
+description: 供 Box 等云端助手使用的音频转写与会议笔记工作流。仅给会议原音时可直接生成分人、带时间点的逐字稿与双模型校订材料。内置多套可扩展的「提示词模板」（播客/文章深度笔记、会议纪要等）：自动完成听译（本地转录，无需 API key，可选 SenseVoice、Qwen3-ASR 或 faster-whisper 后端）、可选说话人分轨（sherpa-onnx，无需 torch/token）、可选情绪识别（emotion2vec+）、并套用选定模板的 SOP 生成最终产出。触发词：听译、转写、音频转笔记、语音转文字、会议纪要、播客笔记、把这段音频整理成笔记、用XX模板处理。
 # 工具权限（同时兼容 WorkBuddy 与 CodeBuddy CLI / Codex 的 frontmatter 约定）。
 # 本 skill 仅需要：运行本地脚本（Bash）、读写项目文件。
 allowed-tools:
@@ -13,6 +13,8 @@ allowed-tools:
 
 # audio-to-notes
 
+会议任务在云端助手的工作机执行。团队成员提交录音链接即可，无需配置个人电脑。
+
 把任意「声音/文字源」变成一份可复用、可溯源的结构化笔记。核心是**模板化**：同一段听译文字，套用不同「提示词模型」（模板）就能产出不同形态的产物（深度笔记、会议纪要、待办清单……）。新增一种产出形态 = 新增一个 `templates/*.md`，无需改本文件逻辑。
 
 ## 何时使用
@@ -24,7 +26,7 @@ allowed-tools:
 
 ## 设计原则
 
-1. **本地优先、零 API key**：听译走 `scripts/transcribe.py`，三个本地后端：`sensevoice`（**默认**，sherpa-onnx，无 torch，中文/中英混说更强，本地基准比 whisper-small 快约 13 倍）、`qwen3-asr`（中文会议复核候选，0.6B INT8）与 `whisper`（faster-whisper CPU int8，英文/通用更强）。模型缓存或按需下载（见 `references/transcription.md`）。
+1. **云端工作机内完成声学推理**：听译走 `scripts/transcribe.py`，三个本地后端：`sensevoice`（**默认**，sherpa-onnx，无 torch，中文/中英混说更强，本地基准比 whisper-small 快约 13 倍）、`qwen3-asr`（中文会议复核候选，0.6B INT8）与 `whisper`（faster-whisper CPU int8，英文/通用更强）。模型缓存或按需下载（见 `references/transcription.md`）。
 2. **模板即提示词**：每个 `templates/<id>.md` 自带 frontmatter 元数据 + 完整 SOP + Output Protocol。WorkBuddy 读取后**严格照其 SOP 执行**。
 3. **按产物选择说话人识别方式**。只给原音的多人会议逐字稿走 `scripts/meeting.py`，对本场声音自动编号。主要参与者用可重复的 `--main-speaker` 提示校订；只有确认包含临时插话者在内的确切总人数时才使用 `--num-speakers`。给已有稿补分轨沿用步骤 4。做播客笔记可按内容区分主持人和嘉宾，无法确认的身份保留匿名。
 4. **情绪维度按需启用**：情绪是独立的声学任务（SenseVoice ONNX 已剥离情绪标签），由**可选**模块 `scripts/emotion.py`（emotion2vec+，9 类情绪）承担，不进默认听译路径；未装依赖时可让 LLM 仅凭文本推断情绪（弱于声学 SER）。
@@ -45,9 +47,9 @@ allowed-tools:
 
 ### 仅凭原音生成多人会议逐字稿
 
-若要求在自己电脑上完成校订和观点提炼，或要对比 Community-1、SpeechBrain 本人参考和 Apple Silicon MLX，使用[全本地运行说明](references/meeting-transcript.md#全本地运行与模型对比)。
+Box 等云端助手在自己的执行环境下载原件、运行双模型、校订文字与提炼观点。成员提供录音链接即可，姓名与本人参考音均可选。默认用云端 CPU，详见[云端会议工作流](references/meeting-transcript.md#box-等云端助手的会议处理流程)。
 
-收到会议录音、会议音视频或可下载的原件链接，用户希望保留原话、按人标注或获得校核稿时，先按步骤 1 取原件，再按 [会议逐字稿](references/meeting-transcript.md) 运行 `scripts/meeting.py`。这个入口从同一份音频生成声学轮次、匿名发言人、起止时间与识别文本，可选择两个本地模型逐段核对。双模型听写使用 `--backend both`。当前助手逐包阅读前后文、校订两稿、保存答复，再运行 `scripts/context_review.py` 生成可读稿和核查记录。原件时间、旁人、重叠及无法归属的声音均须保留。要求会议纪要时可接步骤 3；要求逐字稿时直接交稿。
+收到会议录音、会议音视频或可下载的原件链接，用户希望保留原话、按人标注或获得校核稿时，先按步骤 1 取原件，再按 [会议逐字稿](references/meeting-transcript.md) 运行 `scripts/meeting.py`。这个入口从同一份音频生成声学轮次、匿名发言人、起止时间与识别文本，可选择两个本地模型逐段核对。双模型听写使用 `--backend both`。当前助手逐包阅读前后文、校订两稿、保存答复，再运行 `scripts/context_review.py` 生成可读稿和核查记录。原件时间、旁人、重叠及无法归属的声音均须保留。要求观点或行动时，从核查记录筛选原句，使用同页的 `meeting_notes.py` 流程出具带来源的观点。会议纪要可接步骤 3。
 
 ### 2. 文字化（仅音频/音频 URL 需要）
 运行（任意装好依赖的 Python 即可；推荐独立 venv，先 `cd` 到 skill 目录以便相对引用）：

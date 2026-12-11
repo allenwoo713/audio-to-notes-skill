@@ -280,8 +280,6 @@ def timestamp(t):
 
 
 def model_fingerprint(args, scripts, backend):
-    if backend == "qwen3-asr" and args.qwen_runtime == "mlx":
-        return local_acoustics.mlx_fingerprint(args.qwen_model_dir, digest)
     if backend == "sensevoice":
         files = [
             transcribe._find_file(
@@ -331,10 +329,7 @@ def decode(audio, turns, args, scripts, work, backend, fingerprint):
         part = cache / f"{index:06d}.json"
         if part.exists():
             return json.loads(part.read_text(encoding="utf-8"))
-        mlx = backend == "qwen3-asr" and args.qwen_runtime == "mlx"
-        if mlx and not hasattr(local, "recognizer"):
-            local.recognizer = local_acoustics.load_mlx(args.qwen_model_dir)
-        elif not hasattr(local, "recognizer"):
+        if not hasattr(local, "recognizer"):
             local.recognizer = (
                 transcribe.make_sensevoice_recognizer(args, str(scripts), sherpa_onnx)
                 if backend == "sensevoice"
@@ -346,12 +341,6 @@ def decode(audio, turns, args, scripts, work, backend, fingerprint):
             # Very short fragments are retained for review, not expanded into adjoining speakers.
             if len(samples) < 4000:
                 texts.append({"text": ""})
-                continue
-            if mlx:
-                result = local.recognizer.generate(
-                    samples, max_tokens=256, temperature=0.0, verbose=False
-                )
-                texts.append({"text": result.text.strip()})
                 continue
             stream = local.recognizer.create_stream()
             stream.accept_waveform(16000, samples)
@@ -541,7 +530,6 @@ def main():
         type=Path,
         help="Use a local Community-1 pipeline for diarization",
     )
-    parser.add_argument("--qwen-runtime", choices=("onnx", "mlx"), default="onnx")
     parser.add_argument(
         "--self-reference",
         type=Path,
@@ -570,10 +558,6 @@ def main():
         help="Run a JSON stdin/stdout context reviewer after both ASRs; specify last",
     )
     args = parser.parse_args()
-    if args.qwen_runtime == "mlx" and (
-        args.backend == "sensevoice" or args.workers != 1
-    ):
-        parser.error("MLX needs a Qwen backend and a single worker")
     if bool(args.self_reference) != bool(args.speechbrain_dir):
         parser.error("--self-reference and --speechbrain-dir are used together")
     if not -1 <= args.self_threshold <= 1:

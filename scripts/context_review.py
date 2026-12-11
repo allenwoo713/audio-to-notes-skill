@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 
+from meeting_words import priority_reviews
 from meeting import atomic_text, digest, json_text, timestamp
 
 
@@ -147,6 +148,13 @@ def validate(packet, result, rows):
                 raise ValueError(f"Cannot fill unrecognized audio from context at {a}")
         if not text.strip() and (not review or observed):
             raise ValueError(f"Cannot silently drop speech at {a}")
+        conflicts = []
+        if basis in {"asr", "context"}:
+            conflicts = priority_reviews(
+                [dict(row, index=i) for i, row in enumerate(source, a)]
+            )
+            if conflicts:
+                review = True
         audited.append(
             dict(
                 first=a,
@@ -158,12 +166,18 @@ def validate(packet, result, rows):
                 reason=note,
                 basis=basis,
                 needs_review=review,
+                **({"source_conflicts": conflicts} if conflicts else {}),
             )
         )
         expected = b + 1
     if expected != packet["last"] + 1:
         raise ValueError(f"Incomplete packet; missing turn {expected}")
     return audited
+
+
+def conflict_line(conflict):
+    v = conflict["variants"]
+    return f"- 回听 `{timestamp(conflict['start'])}–{timestamp(conflict['end'])}`　SenseVoice「{v['sensevoice']}」／Qwen「{v['qwen3-asr']}」"
 
 
 def finalize(directory, answers, command=None):
@@ -203,7 +217,7 @@ def finalize(directory, answers, command=None):
     if expected != len(rows):
         raise ValueError("Incomplete source coverage")
     audit = dict(
-        edition_format=1,
+        edition_format=2,
         source_sha256=manifest["turns_sha256"],
         audio_sha256=manifest["audio_sha256"],
         main_participants=manifest["main_participants"],
@@ -226,6 +240,9 @@ def finalize(directory, answers, command=None):
                     "",
                 ]
             )
+            for conflict in g.get("source_conflicts", []):
+                lines.append(conflict_line(conflict))
+                lines.append("")
         (temp / "reading.md").write_text("\n".join(lines), encoding="utf-8")
         (temp / "audit.json").write_text(json_text(audit), encoding="utf-8")
         try:

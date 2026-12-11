@@ -1,10 +1,8 @@
-"""Optional local diarization and Apple Silicon ASR backends for meeting.py."""
+"""Optional diarization backends for a managed meeting worker."""
 
 from collections import Counter, defaultdict
 from pathlib import Path
-from importlib.metadata import version
 import os
-import platform
 
 
 def snapshot(folder, digest):
@@ -78,29 +76,3 @@ def community_spans(audio, folder, count, threads):
         for turn, _, speaker in result.speaker_diarization.itertracks(yield_label=True)
     )
     return spans_from_tracks(tracks, len(audio) / 16000)
-
-
-def mlx_fingerprint(folder, digest):
-    if platform.system() != "Darwin" or platform.machine() != "arm64":
-        raise ValueError("The MLX ASR path requires an Apple Silicon Mac")
-    if (
-        not folder
-        or not Path(folder, "config.json").is_file()
-        or not list(Path(folder).glob("*.safetensors"))
-    ):
-        raise ValueError(
-            "Supply the downloaded MLX Qwen3-ASR model in --qwen-model-dir"
-        )
-    return {
-        "runtime": "mlx-audio",
-        "version": version("mlx-audio"),
-        "mlx": version("mlx"),
-        "files": snapshot(folder, digest),
-    }
-
-
-def load_mlx(folder):
-    os.environ["HF_HUB_OFFLINE"] = "1"
-    from mlx_audio.stt.utils import load_model
-
-    return load_model(Path(folder).resolve())

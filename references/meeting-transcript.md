@@ -39,38 +39,25 @@ python scripts/meeting.py --input meeting.mp3 --workdir out --backend both
 
 验收时先冻结只用音频产生的稿，再打开同场第三方参考。原始参考稿、姓名映射和参考词表仅用于评估，不回写进盲测。抽查开头、中段、末尾、较少说话的人和短问短答。用原音裁决业务含义冲突，参考稿本身也可能有错。
 
-## 全本地运行与模型对比
+## Box 等云端助手的会议处理流程
 
-`meeting.py` 默认用 Pyannote segmentation 3.0 的 ONNX 权重检测换人与重叠，再用 3D-Speaker 和谱聚类估计整场匿名编号。保留自动人数。要对比同一组分割与声纹权重下的另一种聚类，可加 `--diarizer sherpa`。比较时固定同一音频、截窗、线程数与模型版本，另用有真实身份标注的独立录音检验归属。编号变多或变少均不能单独证明分人更准。
+成员提交 Drive 录音链接，必要时补充主要参会人和关注点。Box 在获授权的云端工作区取原件、加载模型、运行脚本和交付 Markdown。模型与输出缓存属于云端执行环境。成员电脑可在提交后离线。
 
-- **Pyannote Community-1。** 按官方模型卡接受条件并完整下载权重，另装 `pyannote.audio>=4,<5`。附加 `--pyannote-dir 本地模型目录` 从本地加载模型；保留普通分轨中的同时发言和原时间轴。该选项与 `--diarizer` 二选一。[官方离线说明](https://huggingface.co/pyannote/speaker-diarization-community-1)
-- **Mac 上的 Qwen3-ASR。** 在 Apple Silicon 的原生 arm64 Python 安装 `mlx-audio`，预先下载完整的 MLX 格式 0.6B 或 1.7B 模型。在 `--backend both` 命令中附加 `--qwen-runtime mlx --qwen-model-dir 本地MLX目录 --workers 1`。SenseVoice 仍提供对齐用的字词时间。先对同一个 Qwen 模型比较 ONNX / MLX，再比较模型大小。Linux CPU 使用兼容 Sherpa 的 ONNX 转换包时，使用 `--qwen-model-dir 本地ONNX目录`，包含外部张量文件的模型须完整下载。[MLX 模型卡](https://huggingface.co/mlx-community/Qwen3-ASR-1.7B-bf16)
-- **标出可能是我说的话。** 安装相互兼容的 PyTorch、torchaudio、SpeechBrain（已验证 SpeechBrain 1.0.3），下载完整的 ECAPA VoxCeleb 权重。用安静环境、只有本人声音的独立录音作参考，建议约 10 秒或更长。附加 `--self-reference 本人参考.wav --speechbrain-dir 本地ECAPA目录`。程序在机器稿旁输出 `self-voice-*.json`，含原音起止时间、匿名号、余弦分数和候选结论。默认筛选条件为原分轨中独说至少 2 秒且分数大于 0.50，可用 `--self-threshold` 调整。分数不是概率。短句、重叠和归属不清的区间留待确认。本人和其他人的录音可用于校准阈值，再决定是否给局部段落实名。[SpeechBrain 权重](https://huggingface.co/speechbrain/spkrec-ecapa-voxceleb)
-
-### 本机校订和提炼观点
-
-提前下载 `llama-server` 和兼容的指令模型 GGUF（如 Qwen2.5-1.5B-Instruct Q4_K_M）。仅在当前电脑启动服务，将例中的路径替换为实际文件。该适配器只连接 IPv4 回环地址，不能接收远程模型地址。
+1. **首次准备云端运行环境。** 按本文开头安装声学依赖和模型，权重可跨任务复用。按录音划分工作目录。模型下载完成后，Linux worker 有 libseccomp 时可用下方命令隔离声学进程。语音文件在工作机上解码，声学进程没有网络套接字。需要读取 Drive 的步骤在此之前完成。
+2. **双模型听写。** 默认会议路线采用 Pyannote 3.0 ONNX 做声音分割、3D-Speaker 加谱聚类做匿名编号、SenseVoice 与 Qwen3-ASR 0.6B ONNX INT8 分别听写。用户只提及“主要三人”时，保留自动人数。把阅读稿、待回听项和声纹候选均放在原文件时间轴上。
+3. **当前云端助手校订。** 使用前文的 packet 流程逐包校订，产出 `reading.md` 与 `audit.json`。若两份机器稿在否定、日期或数量上产生分歧，仅靠文本尚无法核实，则保留两种候选及对应原音时间。校订复用当前助手，无需在成员设备或云端启动另一个语言模型。
+4. **有观点/待办要求时提炼。** 用下方命令生成观点候选包。当前助手阅读包内的完整发言，挑选与请求相关的来源序号，每包在单独答复目录中写入同名 JSON，形如 `{"packet_id":"从包中复制","groups":[2,5]}`。整包只有寒暄、当场招待或听不清的碎词，可以返回空数组。运行 publish，全包核验后从校订稿取回原文、匿名编号和原音时段。观点可用于纪要；金额、否定和承诺的待核标记一并传递。
+5. **交付。** 按用户要求交付逐字稿、观点或待办及需要回听的时间。只有用户要求时才同步外部知识库。托管助手的订阅、额度、云机与存储费用按实际部署核算。
 
 ```bash
-llama-server -m local-instruct.gguf --alias notes-local --host 127.0.0.1 --port 8080 -c 8192 --offline
+python scripts/offline_acoustics.py python scripts/meeting.py --input meeting.mp3 --workdir cloud-job --backend both --threads 2
+python scripts/context_review.py 输出的context目录 --responses 校订答复目录
+python scripts/meeting_notes.py prepare --audit 校订稿目录/audit.json --directory 观点工作目录 --focus "决定和后续行动"
+python scripts/meeting_notes.py publish --audit 校订稿目录/audit.json --directory 上一步打印的包目录 --responses 观点答复目录 --out 会议观点.md
 ```
 
-1. 在另一终端运行 `python scripts/meeting.py --input meeting.mp3 --workdir out --backend both --review-command python scripts/local_notes.py --model notes-local review`。本机模型看同一时间窗以及相邻发言，逐行选择两份听写或标记待核。程序保管索引、时间和匿名编号，双稿有分歧的地方均标回听。检测到否定、数量或日期写法冲突时，阅读稿并列展示两个候选。原始两稿保存在 `turns.json`。较小模型也可能选错词。阅读稿发布前会检查每个目标轮次都有回覆。
-2. 使用刚输出的 `reading.md` 同目录下的 `audit.json`，运行 `python scripts/local_notes.py --model notes-local notes --audit 路径/audit.json --out 会议观点.md`。本机模型选择应保留的观点、决定或条件，程序按已校订原句写入带说话人和时间的 Markdown，保留“如果”“可能”等限制词。短促问候可跳过。整句来自校订稿，仍需留意上游识别错误。
-3. 学习、复查或换模型时用新的答复目录；同一目录内已有的模型答复会复用。仅在设备上处理私密录音时，让本地程序完成以上两步，把要留在本机的原音和文本保存在本地目录。
+### 云端可选声学对照
 
-Linux 有 libseccomp 时，可让声学处理及子进程在禁止网络套接字的条件下运行。先备好模型，执行下列两条命令。第二条利用本机回环接口访问前面已启动的本地模型服务。
-
-```bash
-python scripts/offline_acoustics.py python scripts/meeting.py --input meeting.mp3 --workdir out --backend both
-python scripts/context_review.py 输出的context目录 --responses replies --review-command python scripts/local_notes.py --model notes-local review
-```
-
-### 在 Apple Silicon 测同一段录音
-
-用全新的两个工作目录对比冷启动。先选相同规模的 Qwen3-ASR 模型，记下设备芯片、内存、权重精度和依赖版本。两条命令默认同时运行 SenseVoice。输出中的 `turns.json` 保留两份听写，可核对弱声、插话或否定句。为观察运行时间波动，可另换目录并交换两条命令的执行顺序。
-
-```bash
-/usr/bin/time -p python scripts/meeting.py --input meeting.mp3 --workdir trial-onnx --backend both --start-seconds 923 --end-seconds 952 --threads 2
-/usr/bin/time -p python scripts/meeting.py --input meeting.mp3 --workdir trial-mlx --backend both --start-seconds 923 --end-seconds 952 --threads 2 --qwen-runtime mlx --qwen-model-dir 本地MLX模型目录
-```
+- 有单独的本人参考录音时，加 `--self-reference 本人参考.wav --speechbrain-dir 云端ECAPA权重目录`。云端需有兼容的 PyTorch、torchaudio 与 SpeechBrain。默认只给至少 2 秒、归属明确且未重叠的区段打分；分数大于 0.50 时在机器稿旁的 `self-voice-*.json` 记录为本人候选。建议使用约 10 秒或更长且只有本人说话的独立样音，并用同人/异人样本校准阈值。短插话或不够明确的姓名保留匿名。[SpeechBrain 模型卡](https://huggingface.co/speechbrain/spkrec-ecapa-voxceleb)
+- 要实验完整的 Pyannote Community-1，云端预装 `pyannote.audio>=4,<5` 并按模型条件挂载已获授权的完整权重，用 `--pyannote-dir 云端模型目录`。标准分轨会保留声音重叠。也可用 `--diarizer sherpa` 对照同一套 ONNX 权重的内置聚类。两项互斥。[官方模型与离线加载](https://huggingface.co/pyannote/speaker-diarization-community-1)
+- 研究兼容的 Qwen ONNX 模型时用 `--qwen-model-dir 云端模型目录`，连同外部张量文件与词表一起挂载。用相同音频、切窗和线程数实测计算时间、容易错的短语和内存，再决定默认权重。
