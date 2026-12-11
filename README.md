@@ -6,7 +6,7 @@
 
 ## 只给一份会议录音
 
-多人逐字稿可以直接使用单个 MP3/M4A。安装依赖和模型后运行 `python scripts/meeting.py --input meeting.mp3 --workdir out --backend both`，对同一时间段保存两份本地听写供 Box 校订。程序从声音估算人数，争议片段可以回听。详见[会议逐字稿](references/meeting-transcript.md)。
+多人逐字稿可以直接使用单个 MP3/M4A。安装依赖和模型后运行 `python scripts/meeting.py --input meeting.mp3 --workdir out --backend both`，对同一时间段保存两份本地听写供 Box 校订。程序从声音估算人数，争议片段可以回听。默认补听轻声和语音活动检测漏掉的区间；用户明确要求全程增强时可加 `--speech-enhancement always`。详见[会议逐字稿](references/meeting-transcript.md)。
 
 ## 特性
 

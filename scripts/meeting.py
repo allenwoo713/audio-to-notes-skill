@@ -20,6 +20,7 @@ import numpy as np
 import diarize
 import transcribe
 import meeting_words
+import meeting_listening
 import local_acoustics
 
 
@@ -310,11 +311,14 @@ def model_fingerprint(args, scripts, backend):
     return [(Path(f).name, digest(f)) for f in files]
 
 
-def decode(audio, turns, args, scripts, work, backend, fingerprint):
+def decode(
+    audio, turns, args, scripts, work, backend, fingerprint, input_key="original"
+):
     import sherpa_onnx
 
     signature = {
-        "version": 2,
+        "version": 3,
+        "input": input_key,
         "backend": backend,
         "turns": hashlib.sha256(json_text(turns).encode()).hexdigest(),
         "models": fingerprint,
@@ -360,6 +364,64 @@ def decode(audio, turns, args, scripts, work, backend, fingerprint):
             if len(values) % 128 == 0:
                 print(f"[meeting] {backend} {len(values)}/{len(turns)}", flush=True)
     return values
+
+
+def decode_channels(
+    audio,
+    enhanced,
+    enhanced_digest,
+    windows,
+    args,
+    scripts,
+    work,
+    engines,
+    fingerprints,
+):
+    """Decode original windows, then compare enhanced audio where it can help."""
+    variants = {
+        engine: decode(
+            audio, windows, args, scripts, work, engine, fingerprints[engine]
+        )
+        for engine in engines
+    }
+    retry_indices = []
+    if enhanced is not None:
+        for i, window in enumerate(windows):
+            texts = {normalized(variants[e][i]["text"]) for e in engines}
+            if (
+                args.speech_enhancement == "always"
+                or "" in texts
+                or len(texts) > 1
+                or meeting_listening.quiet(
+                    audio[round(window["start"] * 16000) : round(window["end"] * 16000)]
+                )
+            ):
+                retry_indices.append(i)
+    retry_windows = [windows[i] for i in retry_indices]
+    retry = {}
+    if retry_windows:
+        for engine in engines:
+            readings = decode(
+                enhanced,
+                retry_windows,
+                args,
+                scripts,
+                work,
+                engine,
+                fingerprints[engine],
+                input_key=enhanced_digest or meeting_listening.FILTERS,
+            )
+            retry[engine] = dict(zip(retry_indices, readings))
+    for i, window in enumerate(windows):
+        hypotheses = {k: v[i] for k, v in variants.items()}
+        if retry and i in retry[engines[0]]:
+            raw = hypotheses
+            boosted = {e: retry[e][i] for e in engines}
+            hypotheses = meeting_listening.select_hypotheses(raw, boosted, normalized)
+            for e in engines:
+                hypotheses["original/" + e] = raw[e]
+                hypotheses["enhanced/" + e] = boosted[e]
+        yield window, hypotheses
 
 
 def normalized(text):
@@ -546,6 +608,12 @@ def main():
         default=0.50,
         help="Minimum cosine score for a candidate",
     )
+    parser.add_argument(
+        "--speech-enhancement",
+        choices=("auto", "always", "off"),
+        default="auto",
+        help="Compare original and enhanced speech for ASR (auto targets weak or disputed windows)",
+    )
     parser.add_argument("--vad-model")
     parser.add_argument("--seg-model")
     parser.add_argument("--emb-model")
@@ -649,6 +717,20 @@ def main():
         transcribe.to_wav(args.input, wav, transcribe.find_ffmpeg())
         audio = PcmAudio(wav)
         resources.callback(audio.close)
+        enhanced = None
+        enhanced_digest = None
+        if args.speech_enhancement != "off":
+            processed = Path(temp) / "enhanced.wav"
+            meeting_listening.enhance(
+                transcribe.find_ffmpeg(), wav, processed, len(audio)
+            )
+            enhanced_digest = digest(processed)
+            enhanced = PcmAudio(processed)
+            resources.callback(enhanced.close)
+            if len(enhanced) != len(audio):
+                raise ValueError(
+                    "Enhanced audio does not match the original sample count"
+                )
         if "source_interval_samples" in signature:
             start, end = signature["source_interval_samples"]
             if start >= len(audio) or (
@@ -656,6 +738,8 @@ def main():
             ):
                 parser.error("Excerpt outside decoded source audio")
             audio.samples = audio.samples[start:end]
+            if enhanced is not None:
+                enhanced.samples = enhanced.samples[start:end]
         run(
             audio,
             args,
@@ -668,11 +752,25 @@ def main():
             engines,
             fingerprints,
             vad,
+            enhanced,
+            enhanced_digest,
         )
 
 
 def run(
-    audio, args, scripts, work, cache, seg, emb, signature, engines, fingerprints, vad
+    audio,
+    args,
+    scripts,
+    work,
+    cache,
+    seg,
+    emb,
+    signature,
+    engines,
+    fingerprints,
+    vad,
+    enhanced=None,
+    enhanced_digest=None,
 ):
     if cache.exists():
         spans = json.loads(cache.read_text())["spans"]
@@ -696,21 +794,29 @@ def run(
             )
         atomic_text(cache, json_text({"source": signature, "spans": spans}))
     contextual = "sensevoice" in engines
-    windows = (
-        meeting_words.speech_windows(audio, vad)
-        if contextual
-        else recognition_turns(spans)
-    )
-    variants = {
-        engine: decode(
-            audio, windows, args, scripts, work, engine, fingerprints[engine]
-        )
-        for engine in engines
-    }
+    if contextual:
+        detections = [meeting_words.speech_windows(audio, vad)]
+        if enhanced is not None:
+            detections.append(meeting_words.speech_windows(enhanced, vad))
+        windows = meeting_listening.windows(detections, spans, len(audio) / 16000)
+    else:
+        windows = recognition_turns(spans)
     starts = [s["start"] for s in spans]
     turns = []
-    for i, window in enumerate(windows):
-        hypotheses = {k: v[i] for k, v in variants.items()}
+    enhanced_windows = 0
+    for window, hypotheses in decode_channels(
+        audio,
+        enhanced,
+        enhanced_digest,
+        windows,
+        args,
+        scripts,
+        work,
+        engines,
+        fingerprints,
+    ):
+        if "original/" + engines[0] in hypotheses:
+            enhanced_windows += 1
         if contextual:
             rows = meeting_words.align(window, hypotheses, spans, starts)
         else:
@@ -723,24 +829,20 @@ def run(
             ]
         for row in rows:
             words = row["variants"]
+            if "original/" + engines[0] in words:
+                row["input_readings"] = {
+                    channel: {e: words.pop(channel + "/" + e) for e in engines}
+                    for channel in ("original", "enhanced")
+                }
+                row["input_disagreement"] = any(
+                    normalized(row["input_readings"]["original"][e])
+                    != normalized(row["input_readings"]["enhanced"][e])
+                    for e in engines
+                )
             row["index"] = len(turns)
             row["text"] = words.get("qwen3-asr") or words.get("sensevoice") or ""
             row["disagreement"] = len(set(normalized(t) for t in words.values())) > 1
             turns.append(row)
-    if contextual:
-        for segment in meeting_words.outside_windows(spans, windows):
-            turns.append(
-                dict(
-                    segment,
-                    variants={k: "" for k in engines},
-                    text="",
-                    disagreement=False,
-                    alignment_review=True,
-                )
-            )
-        turns.sort(key=lambda t: (t["start"], t["end"]))
-        for i, turn in enumerate(turns):
-            turn["index"] = i
     offset = signature.get("source_interval_samples", [0])[0] / 16000
     if offset:
         for row in turns:
@@ -749,7 +851,16 @@ def run(
     provenance = dict(
         signature,
         engines=fingerprints,
-        output_format=7,
+        output_format=8,
+        enhancement=args.speech_enhancement,
+        enhancement_filter=meeting_listening.FILTERS if enhanced is not None else None,
+        enhanced_audio_sha256=enhanced_digest,
+        enhanced_windows=enhanced_windows,
+        source_range=[offset, offset + len(audio) / 16000],
+        recognition_windows=[
+            [round(offset + w["start"], 3), round(offset + w["end"], 3)]
+            for w in windows
+        ],
         vad_sha256=digest(vad) if contextual else None,
     )
     generation = hashlib.sha256(json_text(provenance).encode()).hexdigest()[:16]
@@ -760,6 +871,7 @@ def run(
             s
             for s in turns
             if s["alignment_review"]
+            or s.get("input_disagreement")
             or s["disagreement"]
             or s["speaker"] in {"待确认", "重叠"}
             or not s["text"]

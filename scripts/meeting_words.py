@@ -78,11 +78,11 @@ def align(window, variants, spans, starts):
             letters = [c.lower() for c in token if c.isalnum()]
             chars.extend(letters)
             times.extend([t] * len(letters))
+    left = max(0, bisect_right(starts, first) - 1)
+    right = bisect_left(starts, last)
     texts = {k: v["text"] for k, v in variants.items()}
     if not chars:
-        present = {
-            s["speaker"] for s in spans if s["start"] < last and s["end"] > first
-        }
+        present = {s["speaker"] for s in spans[left:right] if s["end"] > first}
         return [
             dict(
                 start=first,
@@ -94,8 +94,6 @@ def align(window, variants, spans, starts):
         ]
     # Keep acoustic boundaries even when the recognizer misses an entire reply.
     # Long gaps that contain emitted words are left without an attribution.
-    left = max(0, bisect_right(starts, first) - 1)
-    right = bisect_left(starts, last)
     groups = []
     t_bounds = []
     prev_end = first
@@ -187,23 +185,39 @@ def priority_reviews(issues):
     selected = []
     for row in issues:
         variants = row.get("variants", {})
-        a, b = variants.get("sensevoice"), variants.get("qwen3-asr")
-        if not a or not b or a == b:
-            continue
-        reasons = []
-        if POLARITY.findall(a.casefold()) != POLARITY.findall(b.casefold()):
-            reasons.append("否定表达不同")
-        if QUANTITY.findall(a) != QUANTITY.findall(b):
-            reasons.append("数量、单位或日期写法不同")
-        if reasons:
-            selected.append(
-                dict(
-                    index=row["index"],
-                    start=row["start"],
-                    end=row["end"],
-                    speaker=row["speaker"],
-                    reasons=reasons,
-                    variants=variants,
-                )
+        pairs = [
+            (
+                "sensevoice",
+                variants.get("sensevoice"),
+                "qwen3-asr",
+                variants.get("qwen3-asr"),
             )
+        ]
+        inputs = row.get("input_readings", {})
+        for engine, original in inputs.get("original", {}).items():
+            boosted = inputs.get("enhanced", {}).get(engine)
+            pairs.append((f"原音 {engine}", original, f"增强 {engine}", boosted))
+        for label_a, a, label_b, b in pairs:
+            if a is None or b is None or a == b:
+                continue
+            # A lone reading has no independent cross-model confirmation. Preserve
+            # the existing cross-model rule; for signal processing compare omissions too.
+            if label_a == "sensevoice" and (not a or not b):
+                continue
+            reasons = []
+            if POLARITY.findall(a.casefold()) != POLARITY.findall(b.casefold()):
+                reasons.append("否定表达不同")
+            if QUANTITY.findall(a) != QUANTITY.findall(b):
+                reasons.append("数量、单位或日期写法不同")
+            if reasons:
+                selected.append(
+                    dict(
+                        index=row["index"],
+                        start=row["start"],
+                        end=row["end"],
+                        speaker=row["speaker"],
+                        reasons=reasons,
+                        variants={label_a: a, label_b: b},
+                    )
+                )
     return selected
