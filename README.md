@@ -1,6 +1,6 @@
-# audio-to-notes
+# audio-to-notes · 云端助手版
 
-把任意「声音 / 文字源」变成一份**可复用、可溯源**的结构化笔记 —— 完全本地运行，**无需 API key**。
+本版在 `feat/open-speakers-context-review` 长期独立维护，供 Box 等云端助手部署，不并入 `main`。成员提交录音链接，云端工作机负责声学推理，助手校订并交付逐字稿或结构化笔记。
 
 这是一个 [WorkBuddy](https://www.codebuddy.cn/) skill：AI 读取 `SKILL.md` 后按其编排流程执行「听译 → （可选）分轨/情绪 → 套用模板 → 产出笔记」。核心是**模板化**：同一段听译文字，套用不同的「提示词模板」就能产出不同形态的产物（播客深度笔记、会议纪要、待办清单……）。新增一种产出形态 = 新增一个 `templates/*.md`，无需改动主逻辑。
 
@@ -10,7 +10,7 @@
 
 ## 特性
 
-- **本地优先、零 API key**：听译、分轨、情绪全部在本机 CPU 完成，隐私可控。
+- 听译、分轨和可选的声纹匹配可以在云端工作机的 CPU 上运行，无需语音识别服务的 API key。
 - **可插拔 ASR 后端**：
   - `sensevoice`（**默认**）—— sherpa-onnx SenseVoice（ONNX，无 torch），中文/中英混说更强；本地基准比 whisper-small **快约 13 倍**（同一 15 分钟片段 RTF 0.04 vs 0.52）。
   - `qwen3-asr` 使用本地 Qwen3-ASR-0.6B INT8，可对照 SenseVoice 复核中文会议。
@@ -22,12 +22,11 @@
 
 ## 安装
 
-### 1. 获取 skill
+### 1. 在云端工作机获取此分支
 
 ```bash
-git clone https://github.com/allenwoo713/audio-to-notes-skill.git
-# WorkBuddy 用户可放到 ~/.workbuddy/skills/ 下即被识别：
-#   git clone https://github.com/allenwoo713/audio-to-notes-skill.git ~/.workbuddy/skills/audio-to-notes
+git clone --branch feat/open-speakers-context-review --single-branch https://github.com/allenwoo713/audio-to-notes-skill.git
+cd audio-to-notes-skill
 ```
 
 ### 2. 安装 Python 依赖（建议独立 venv）
