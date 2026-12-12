@@ -1,6 +1,7 @@
 """Private Cloud Run Job. Only small, explicitly queued requests can trigger ASR."""
 
 import base64
+import hashlib
 from datetime import datetime, timezone
 import sys
 import json
@@ -22,6 +23,7 @@ from gemini_job import (
     plan,
     sha256,
     task,
+    ticket,
 )
 
 API = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
@@ -174,10 +176,10 @@ class Ledger:
                 continue
         raise Failure("BUSY")
 
-    def acquire(self):
+    def acquire(self, audio_hash=None):
         from google.api_core.exceptions import PreconditionFailed
 
-        blob = self.bucket.blob("poll.lock")
+        blob = self.bucket.blob("locks/" + audio_hash if audio_hash else "poll.lock")
         try:
             old = self.bucket.get_blob(blob.name)
             if old and time.time() - old.updated.timestamp() < 3900:
@@ -262,7 +264,7 @@ class Queue:
             raise Failure("OUTSIDE_QUEUE")
         return meta
 
-    def pending(self):
+    def pending(self, authorized_bucket=None):
         folder = self.get(
             "/" + self.folder, fields="mimeType,trashed,capabilities(canEdit)"
         ).json()
@@ -301,12 +303,23 @@ class Queue:
                 try:
                     job = json.loads(raw)
                     if (
-                        job != task(job["file_id"], job["audio_sha256"])
+                        job
+                        != task(job["file_id"], job["audio_sha256"], job.get("nonce"))
                         or filename(job) != meta["name"]
                     ):
                         continue
                 except (ValueError, KeyError, TypeError):
                     continue
+                if authorized_bucket is not None:
+                    # Bind to the exact bytes uploaded by Box, not just a Drive file name.
+                    if not job.get("nonce"):
+                        continue
+                    marker = authorized_bucket.get_blob(
+                        ticket(meta["id"], hashlib.sha256(raw).hexdigest())
+                    )
+                    if marker is None or time.time() - marker.updated.timestamp() > 600:
+                        continue
+                job.pop("nonce", None)
                 yield meta, job
             token = page.get("nextPageToken")
             if not token:
@@ -352,12 +365,13 @@ class Queue:
         )
 
 
-def run(queue, ledger, key):
-    lock = ledger.acquire()
-    if lock is None:
-        return
-    try:
-        for meta, job in queue.pending():
+def run(queue, ledger, key, require_ticket=True):
+    for meta, job in queue.pending(ledger.bucket if require_ticket else None):
+        # One lock per recording. A concurrent launch for another file must not be lost.
+        lock = ledger.acquire(job["audio_sha256"])
+        if lock is None:
+            continue
+        try:
             try:
                 with tempfile.TemporaryDirectory() as folder:
                     raw = Path(folder) / "original"
@@ -374,9 +388,9 @@ def run(queue, ledger, key):
             queue.reply(meta, data)
             print(data.get("code", "DONE"), flush=True)
             return
-        print("QUEUE_READY", flush=True)
-    finally:
-        lock.delete(if_generation_match=lock.generation)
+        finally:
+            lock.delete(if_generation_match=lock.generation)
+    print("NO_ELIGIBLE_TASK", flush=True)
 
 
 def main():
@@ -402,7 +416,9 @@ def main():
                 raise Failure(f"MODEL_CHECK_HTTP_{int(response.status_code)}")
             print("QUEUE_AND_MODEL_READY", flush=True)
             return 0
-        run(queue, ledger, key)
+        if sys.argv[1:] not in ([], ["manual"]):
+            raise Failure("UNEXPECTED_ARGUMENTS")
+        run(queue, ledger, key, require_ticket=sys.argv[1:] != ["manual"])
     except Exception as exc:
         print(
             str(exc) if isinstance(exc, Failure) else "CHECK_WORKER_CONFIGURATION",

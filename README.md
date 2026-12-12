@@ -6,7 +6,7 @@
 
 ## Gemini Transcribe 1 主转写
 
-Box 通过专用 Drive 目录提交任务。私有 Cloud Run Job 读取 Secret Manager 中的密钥，分段转写并回写原任务。Box 用全长原音对齐发言人，按需匹配 SpeechBrain 参考音，复查轻声和疑难片段。见[一次性设置和 Box 操作步骤](references/gemini-cloud.md)。此模式须明确启用，参考音留在 Box，原会议录音的切片交给 Google 处理。
+Box 上传任务到专用 Drive 目录，再通过独立的验证入口按需启动一次转写。也可选择管理员手动启动。两种方式都不设定时检查。私有 Cloud Run Job 读取 Secret Manager 中的密钥，分段转写并回写原任务。Box 用全长原音对齐发言人，按需匹配 SpeechBrain 参考音，复查轻声和疑难片段。见[一次性设置和 Box 操作步骤](references/gemini-cloud.md)。此模式须明确启用，参考音留在 Box，原会议录音的切片交给 Google 处理。
 
 ## 只给一份会议录音
 

@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import secrets
 
 MODEL = "gemini-transcribe-1"
 RATE = 16000
@@ -22,12 +23,25 @@ def plan(samples):
             return
 
 
-def task(file_id, sha):
+def ticket(file_id, checksum):
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{10,180}", file_id) or not re.fullmatch(
+        "[a-f0-9]{64}", checksum
+    ):
+        raise ValueError("Invalid task ID or digest")
+    return "wake/" + hashlib.sha256(f"{file_id}:{checksum}".encode()).hexdigest()
+
+
+def task(file_id, sha, nonce=None):
     if not re.fullmatch(r"[a-zA-Z0-9_-]{10,180}", file_id) or not re.fullmatch(
         "[a-f0-9]{64}", sha
     ):
         raise ValueError("Expected the ID of the queue copy and the original SHA-256")
-    return dict(version=VERSION, status="pending", file_id=file_id, audio_sha256=sha)
+    result = dict(version=VERSION, status="pending", file_id=file_id, audio_sha256=sha)
+    if nonce is not None:
+        if not re.fullmatch("[a-f0-9]{64}", nonce):
+            raise ValueError("Invalid one-use nonce")
+        result["nonce"] = nonce
+    return result
 
 
 def filename(job):
@@ -95,7 +109,7 @@ if __name__ == "__main__":
     p.add_argument("--drive-id", required=True, help="Drive copy inside the queue")
     p.add_argument("--workdir", type=Path, required=True)
     args = p.parse_args()
-    job = task(args.drive_id, sha256(args.input))
+    job = task(args.drive_id, sha256(args.input), secrets.token_hex(32))
     args.workdir.mkdir(parents=True, exist_ok=True)
     path = args.workdir / filename(job)
     with path.open("x", encoding="utf-8") as out:
