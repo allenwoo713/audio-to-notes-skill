@@ -555,7 +555,9 @@ def main():
     parser.add_argument("--input", required=True)
     parser.add_argument("--workdir", required=True)
     parser.add_argument(
-        "--backend", choices=("sensevoice", "qwen3-asr", "both"), default="sensevoice"
+        "--backend",
+        choices=("sensevoice", "qwen3-asr", "both", "gemini"),
+        default="sensevoice",
     )
     parser.add_argument(
         "--num-speakers",
@@ -623,9 +625,33 @@ def main():
     parser.add_argument(
         "--review-command",
         nargs=argparse.REMAINDER,
-        help="Run a JSON stdin/stdout context reviewer after both ASRs; specify last",
+        help="Run a JSON stdin/stdout context reviewer after dual ASR or Gemini; specify last",
+    )
+    parser.add_argument(
+        "--gemini-result",
+        type=Path,
+        help="Completed Drive job from the private Gemini worker",
+    )
+    parser.add_argument(
+        "--gemini-recheck",
+        action="store_true",
+        help="Run SenseVoice + Qwen on flagged or critical Gemini spans",
+    )
+    parser.add_argument(
+        "--self-name", help="Identity of the supplied clean reference in Gemini mode"
     )
     args = parser.parse_args()
+    if args.backend == "gemini":
+        if not args.gemini_result or args.start_seconds or args.end_seconds is not None:
+            parser.error("Gemini requires --gemini-result and the full original file")
+        if args.self_name and (
+            not args.self_reference
+            or not args.self_name.strip()
+            or len(args.self_name) > 64
+        ):
+            parser.error("--self-name needs a clean --self-reference and a name")
+    elif args.gemini_result or args.gemini_recheck or args.self_name:
+        parser.error("Gemini options require --backend gemini")
     if bool(args.self_reference) != bool(args.speechbrain_dir):
         parser.error("--self-reference and --speechbrain-dir are used together")
     if not -1 <= args.self_threshold <= 1:
@@ -635,10 +661,10 @@ def main():
             "--pyannote-dir requires a downloaded Community-1 pipeline with config.yaml"
         )
     if args.review_command is not None and (
-        not args.review_command or args.backend != "both"
+        not args.review_command or args.backend not in {"both", "gemini"}
     ):
         parser.error(
-            "--review-command requires --backend both and a reviewer executable"
+            "--review-command requires --backend both or gemini and a reviewer executable"
         )
     if args.threads < 1 or (args.num_speakers is not None and args.num_speakers < 1):
         parser.error("threads and known speaker count must be positive")
@@ -673,13 +699,15 @@ def main():
             "Set up acoustic models with scripts/download_models.sh or supply --seg-model and --emb-model."
         )
     engines = ["sensevoice", "qwen3-asr"] if args.backend == "both" else [args.backend]
+    if args.backend == "gemini":
+        engines = ["sensevoice", "qwen3-asr"] if args.gemini_recheck else []
     fingerprints = {
         engine: model_fingerprint(args, scripts, engine) for engine in engines
     }
     vad = transcribe._find_file(
         args.vad_model, "A2N_VAD_MODEL", str(scripts), "silero-vad", "silero_vad.onnx"
     )
-    if "sensevoice" in engines and not vad:
+    if args.backend != "gemini" and "sensevoice" in engines and not vad:
         parser.error(
             "Missing Silero VAD. Run scripts/download_models.sh or set --vad-model"
         )
@@ -719,7 +747,7 @@ def main():
         resources.callback(audio.close)
         enhanced = None
         enhanced_digest = None
-        if args.speech_enhancement != "off":
+        if args.speech_enhancement != "off" and engines:
             processed = Path(temp) / "enhanced.wav"
             meeting_listening.enhance(
                 transcribe.find_ffmpeg(), wav, processed, len(audio)
@@ -793,6 +821,21 @@ def run(
                 args.threads,
             )
         atomic_text(cache, json_text({"source": signature, "spans": spans}))
+    if args.backend == "gemini":
+        from gemini_meeting import process
+
+        return process(
+            audio,
+            spans,
+            args,
+            scripts,
+            work,
+            signature,
+            engines,
+            fingerprints,
+            enhanced,
+            enhanced_digest,
+        )
     contextual = "sensevoice" in engines
     if contextual:
         detections = [meeting_words.speech_windows(audio, vad)]

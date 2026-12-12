@@ -193,6 +193,10 @@ def priority_reviews(issues):
                 variants.get("qwen3-asr"),
             )
         ]
+        primary = "gemini-transcribe-1"
+        if primary in variants:
+            for other in ("sensevoice", "qwen3-asr"):
+                pairs.append((primary, variants[primary], other, variants.get(other)))
         inputs = row.get("input_readings", {})
         for engine, original in inputs.get("original", {}).items():
             boosted = inputs.get("enhanced", {}).get(engine)
@@ -209,6 +213,12 @@ def priority_reviews(issues):
                 reasons.append("否定表达不同")
             if QUANTITY.findall(a) != QUANTITY.findall(b):
                 reasons.append("数量、单位或日期写法不同")
+            if "gemini-transcribe-1" in (label_a, label_b):
+                attendance = (
+                    r"出席|到场|参加|參加|能来|能去|会来|会去|答应|承诺|attend|commit"
+                )
+                if re.findall(attendance, a, re.I) != re.findall(attendance, b, re.I):
+                    reasons.append("出席或承诺表述不同")
             if reasons:
                 selected.append(
                     dict(

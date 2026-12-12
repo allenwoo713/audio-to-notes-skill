@@ -9,7 +9,7 @@ from local_acoustics import snapshot
 import transcribe
 
 
-def match_reference(out, audio, spans, offset, args):
+def match_reference(out, audio, spans, offset, args, source_hash=None):
     from importlib.metadata import version
 
     os.environ["HF_HUB_OFFLINE"] = "1"
@@ -23,7 +23,7 @@ def match_reference(out, audio, spans, offset, args):
         raise ValueError("Expected the downloaded SpeechBrain ECAPA VoxCeleb snapshot")
     minimum = 2.0
     config = dict(
-        source_sha256=digest(out / "turns.json"),
+        source_sha256=source_hash or digest(out / "turns.json"),
         reference_sha256=digest(args.self_reference),
         model=snapshot(folder, digest),
         speechbrain=version("speechbrain"),

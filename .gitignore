@@ -10,3 +10,14 @@ __pycache__/
 .DS_Store
 Thumbs.db
 *.swp
+
+# Private queue inputs, credentials and generated transcripts
+a2n-*.json
+.env
+.env.*
+work/
+cloud-job/
+*.m4a
+*.wav
+*.mp3
+self-voice-*.json

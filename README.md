@@ -4,6 +4,10 @@
 
 这是一个 [WorkBuddy](https://www.codebuddy.cn/) skill：AI 读取 `SKILL.md` 后按其编排流程执行「听译 → （可选）分轨/情绪 → 套用模板 → 产出笔记」。核心是**模板化**：同一段听译文字，套用不同的「提示词模板」就能产出不同形态的产物（播客深度笔记、会议纪要、待办清单……）。新增一种产出形态 = 新增一个 `templates/*.md`，无需改动主逻辑。
 
+## Gemini Transcribe 1 主转写
+
+Box 通过专用 Drive 目录提交任务。私有 Cloud Run Job 读取 Secret Manager 中的密钥，分段转写并回写原任务。Box 用全长原音对齐发言人，按需匹配 SpeechBrain 参考音，复查轻声和疑难片段。见[一次性设置和 Box 操作步骤](references/gemini-cloud.md)。此模式须明确启用，参考音留在 Box，原会议录音的切片交给 Google 处理。
+
 ## 只给一份会议录音
 
 多人逐字稿可以直接使用单个 MP3/M4A。安装依赖和模型后运行 `python scripts/meeting.py --input meeting.mp3 --workdir out --backend both`，对同一时间段保存两份本地听写供 Box 校订。程序从声音估算人数，争议片段可以回听。默认补听轻声和语音活动检测漏掉的区间；用户明确要求全程增强时可加 `--speech-enhancement always`。详见[会议逐字稿](references/meeting-transcript.md)。
