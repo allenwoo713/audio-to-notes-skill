@@ -97,9 +97,15 @@ gc storage buckets update "gs://$bucket" --lifecycle-file="$stage/lifecycle.json
 gc storage buckets add-iam-policy-binding "gs://$bucket" --member="serviceAccount:$runtime" \
     --role=roles/storage.objectUser >/dev/null
 
-# Stage only the four files needed by this job. No workspace or personal data in builds.
-mkdir "$stage/build"
-cp Dockerfile requirements.txt worker.py ../../scripts/gemini_job.py "$stage/build/"
+# Keep the staging directory private. Plain cp under umask 077 would produce
+# 0600 files, which become unreadable to the non-root user after Docker COPY.
+stage_image() {
+    local dest=$1 recipe=$2 entry=$3
+    mkdir "$dest"
+    install -m 0644 "$recipe" "$dest/Dockerfile"
+    install -m 0644 requirements.txt "$entry" ../../scripts/gemini_job.py "$dest/"
+}
+stage_image "$stage/build" Dockerfile worker.py
 gc run jobs deploy "$job" --region="$region" --source="$stage/build" \
     --service-account="$runtime" --tasks=1 --parallelism=1 --max-retries=0 \
     --cpu=1 --memory=2Gi --task-timeout=3600s \
@@ -123,9 +129,7 @@ if [[ $mode == box ]]; then
         --condition="title=WakeTickets,expression=resource.name.startsWith(\"projects/_/buckets/$bucket/objects/wake/\")" >/dev/null
     gc run jobs add-iam-policy-binding "$job" --region="$region" --member="serviceAccount:$wake" \
         --role=roles/run.invoker >/dev/null
-    mkdir "$stage/wake"
-    cp Dockerfile.wake "$stage/wake/Dockerfile"
-    cp requirements.txt wake.py ../../scripts/gemini_job.py "$stage/wake/"
+    stage_image "$stage/wake" Dockerfile.wake wake.py
     gc run deploy a2n-wake --region="$region" --source="$stage/wake" --service-account="$wake" \
         --min=0 --max=1 --concurrency=2 --cpu=1 --memory=512Mi --cpu-throttling --timeout=60 \
         --no-invoker-iam-check --clear-secrets \

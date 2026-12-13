@@ -26,6 +26,15 @@ case "$*" in
         if [[ "$param" == --source=* ]]; then
             build=${param#--source=}
             [[ $(find "$build" -type f | wc -l) == 4 ]]
+            # The uploader owns the staged files, so test -r alone would pass
+            # even for 0600 files that the container's UID 65532 cannot read.
+            [[ $(stat -c %a "$(dirname "$build")") == 700 ]]
+            for file in "$build"/*; do
+                [[ $(stat -c %a "$file") == 644 ]] || {
+                    echo "Unexpected mode on $(basename "$file")" >&2
+                    exit 1
+                }
+            done
             test -r "$build/gemini_job.py"
             test -r "$build/Dockerfile"
             if [[ "$*" == *'run deploy a2n-wake'* ]]; then
