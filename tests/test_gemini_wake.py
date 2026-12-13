@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
@@ -59,16 +59,30 @@ def pending(tmp_path):
     return path, meta
 
 
-def test_on_demand_handshake_without_api_key(pending, monkeypatch):
+@pytest.fixture
+def https_transport(monkeypatch):
+    # Exercise the real opener and handlers without opening a socket.
+    response = MagicMock(status=202, code=202)
+    response.__enter__.return_value = response
+    transport = Mock(return_value=response)
+    monkeypatch.setattr(client.urllib.request.HTTPSHandler, "https_open", transport)
+    return transport
+
+
+def test_on_demand_handshake_without_api_key(pending, https_transport, monkeypatch):
     path, meta = pending
     payload = json.loads(path.read_bytes())
     assert len(payload["nonce"]) == 64
-    conn = Mock()
-    conn.getresponse.return_value.status = 202
-    monkeypatch.setattr(client.http.client, "HTTPSConnection", lambda *a, **k: conn)
-    client.wake(URL, FILE, path)
-    method, route, body, _ = conn.request.call_args.args
-    assert (method, route) == ("POST", "/wake")
+    monkeypatch.setenv("https_proxy", "http://proxy.invalid:8080")
+    monkeypatch.setenv("no_proxy", "")
+    client.wake(URL + "/", FILE, path)
+    https_transport.assert_called_once()
+    request = https_transport.call_args.args[0]
+    assert request.host == "proxy.invalid:8080"
+    assert request.timeout == 60
+    assert (request.get_method(), request.full_url) == ("POST", URL + "/wake")
+    assert request.get_header("Content-type") == "application/json"
+    body = request.data.decode()
     assert json.loads(body) == {"id": FILE, "sha256": gj.sha256(path)}
     assert payload["nonce"] not in body and payload["file_id"] not in body
     drive, cloud, bucket = Mock(), Mock(), Mock()
@@ -98,6 +112,19 @@ def test_on_demand_handshake_without_api_key(pending, monkeypatch):
         FILE, gj.sha256(path), drive, cloud, bucket, FOLDER, JOB
     ).startswith("409")
     assert cloud.post.call_count == 1
+
+
+@pytest.mark.parametrize("code", [200, 302, 307, 403, 409, 503])
+def test_wake_does_not_redirect_or_retry(pending, https_transport, code):
+    path, meta = pending
+    response = https_transport.return_value
+    response.code = response.status = code
+    response.info.return_value = {"location": "https://other.invalid/"}
+    with pytest.raises(RuntimeError, match=f"Wake HTTP {code}") as exc:
+        client.wake(URL, FILE, path)
+    https_transport.assert_called_once()
+    assert meta["sha256Checksum"] not in str(exc.value)
+    assert FILE not in str(exc.value)
 
 
 @pytest.mark.parametrize(

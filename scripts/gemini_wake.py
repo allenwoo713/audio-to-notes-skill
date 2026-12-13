@@ -5,8 +5,15 @@ import http.client
 import json
 from pathlib import Path
 import re
+import urllib.error
+import urllib.request
 
 from gemini_job import filename, sha256, task, ticket
+
+
+class NoRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
 
 
 def wake(url, file_id, path):
@@ -23,22 +30,24 @@ def wake(url, file_id, path):
         raise ValueError("Generate a fresh pending task using gemini_job.py")
     digest = sha256(path)
     ticket(file_id, digest)
-    # Never put the proof in a URL or CLI argument, never follow redirects.
-    conn = http.client.HTTPSConnection(match[1], timeout=60)
+    # Honor the host's HTTPS proxy. Keep the proof out of URLs and off redirects.
+    request = urllib.request.Request(
+        f"https://{match[1]}/wake",
+        data=json.dumps({"id": file_id, "sha256": digest}).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    opener = urllib.request.build_opener(NoRedirects())
     try:
-        conn.request(
-            "POST",
-            "/wake",
-            json.dumps({"id": file_id, "sha256": digest}),
-            {"Content-Type": "application/json"},
+        with opener.open(request, timeout=60) as response:
+            status = response.status
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+        exc.close()
+    if status != 202:
+        raise RuntimeError(
+            f"Wake HTTP {status}. Check the Drive task before retrying."
         )
-        response = conn.getresponse()
-        if response.status != 202:
-            raise RuntimeError(
-                f"Wake HTTP {response.status}. Check the Drive task before retrying."
-            )
-    finally:
-        conn.close()
 
 
 if __name__ == "__main__":

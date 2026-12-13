@@ -183,6 +183,29 @@ def test_worker_to_box_no_network_and_reuse(monkeypatch, tmp_path, capsys):
     assert FAKE not in result.read_text() + capsys.readouterr().out
 
 
+def test_prepaid_balance_error_stops_at_first_chunk(monkeypatch, capsys):
+    job = gj.task(AUDIO, "a" * 64)
+    queue = Mock()
+    meta = {"id": "first-job"}
+    queue.pending.return_value = [(meta, job)]
+
+    def decode(raw, dest):
+        dest.write_bytes(bytes(4 * worker.RATE))
+        return 2 * worker.RATE
+
+    monkeypatch.setattr(worker, "decode", decode)
+    monkeypatch.setattr(worker, "encode", lambda pcm: ("audio/wav", b"fixture"))
+    monkeypatch.setattr(worker, "plan", lambda n: [(0, n // 2), (n // 2, n)])
+    post = Mock(return_value=Mock(status_code=402, text=FAKE))
+    monkeypatch.setattr(worker.requests, "post", post)
+    worker.run(queue, worker.Ledger(Bucket(), 10), FAKE)
+    post.assert_called_once()
+    queue.reply.assert_called_once_with(
+        meta, dict(job, status="error", code="GEMINI_HTTP_402")
+    )
+    assert FAKE not in capsys.readouterr().out
+
+
 def test_error_does_not_echo_secrets(capsys):
     queue = Mock()
     queue.pending.return_value = [({}, gj.task(AUDIO, "c" * 64))]

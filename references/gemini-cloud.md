@@ -10,7 +10,7 @@
 ## 管理员一次性设置
 
 1. 在[Google Cloud 控制台](https://console.cloud.google.com/projectcreate)新建专用项目，关联有效的结算账号，记录**项目 ID**，例如 `team-audio-12345`。使用有创建服务账号、开启 API、构建和部署权限的项目管理员。Cloud Run、构建、存储、Secret Manager 和 Gemini 可能产生费用。先设置预算提醒。预算提醒不会自动停止服务。
-2. 在 [Google AI Studio](https://aistudio.google.com/apikey) 导入该项目，新建专用授权密钥，限制到 Gemini API。使用自己的可信浏览器。不要把密钥、项目管理权限或已登录控制台的浏览器交给 Box。确认密钥所属项目启用了结算，Google One 订阅不能替代这一步。处理真实会议前确认有权将录音交给 Google。普通免费层仅用无个人、敏感或保密信息的测试材料。见 [API 条款](https://ai.google.dev/gemini-api/terms)。
+2. 在 [Google AI Studio](https://aistudio.google.com/apikey) 导入该项目，新建专用授权密钥，限制到 Gemini API。使用自己的可信浏览器。不要把密钥、项目管理权限或已登录控制台的浏览器交给 Box。在 [AI Studio Billing](https://aistudio.google.com/billing) 核对密钥所属项目的结算方式。使用 Prepay 时，先确认该结算账号有可用余额。仅绑定 Cloud 结算账号或订阅 Google One 都无法代替 Gemini API 预付余额。处理真实会议前确认有权将录音交给 Google。普通免费层仅用无个人、敏感或保密信息的测试材料。见 [API 条款](https://ai.google.dev/gemini-api/terms)。
 3. 使用个人 Drive 的独立受限文件夹，记录链接 `/folders/` 后的目录 ID。已有队列可以复用。只让指定操作人员和 Box 的 Drive 连接访问。不要放入声纹库、密钥或无关文件。
 4. 在自己的 [Cloud Shell](https://shell.cloud.google.com/) 中运行下列命令。将项目 ID、目录 ID 和经过审查的部署提交替换为实际值。密钥只填在 Google Secret Manager 网页中。
 
@@ -26,7 +26,7 @@
 
 5. 脚本第一次暂停时，将队列文件夹共享为**编辑者**给屏幕打印的 `a2n-drive@项目ID.iam.gserviceaccount.com`。使用 `box` 时还需把该目录共享为**查看者**给 `a2n-view@项目ID.iam.gserviceaccount.com`。关闭邮件通知，再按回车。组织禁止外部共享时请让管理员确认策略，保持文件夹受限。
 6. 脚本第二次暂停时，打开它给出的 Secret Manager 链接，在 `a2n-gemini-key` 下新增启用版本，将专用密钥填入密钥值。保存后回到 Cloud Shell 按回车。已有启用版本时自动跳过。无需生成任何服务账号 JSON 私钥。
-7. 等待脚本打印「私有转写任务检查通过」。部署时会执行一次 `check` 检查运行账号的目录编辑权限、状态桶、密钥挂载和模型元数据，不发送音频。把「给 Box 的启动地址」那一行和队列文件夹链接告诉 Box。先用不含隐私的合成样本验证查看者权限、启动、实际转写及原文件回写。无需向 Box 提供 Key、登录凭证或控制台权限。
+7. 等待脚本打印「私有转写任务检查通过」。部署时会执行一次 `check` 检查运行账号的目录编辑权限、状态桶、密钥挂载和模型元数据，不发送音频，也无法验证实际转写额度。把「给 Box 的启动地址」那一行和队列文件夹链接告诉 Box。先用不含隐私的合成样本验证查看者权限、启动、实际转写及原文件回写。无需向 Box 提供 Key、登录凭证或控制台权限。
 
 **从旧版升级**请使用原项目、原区域和原队列重新运行新版脚本。它会检查同区域旧版 `a2n-gemini` 的 Scheduler 目标，确认是此 Job 后暂停计划并在部署成功后撤回旧计划账号的调用权。它不会删除计划、终止正在运行的任务或触发旧稿。其他区域和自定义定时器请单独核对。以后不要重跑旧版脚本。
 
@@ -47,7 +47,7 @@ python scripts/gemini_job.py --input original.mp3 --drive-id 队列里的录音I
 python scripts/gemini_wake.py --url 管理员提供的启动地址 --task-id 任务JSON的Drive文件ID --task work/a2n-实际文件名.json
 ```
 
-HTTP 202 表示已受理。403 检查查看者权限、文件夹、创建时间及上传字节。409 表示该请求已被登记。网络超时或 503 时先检查 Drive 任务与 Cloud Run 执行记录，避免重复提交。任务过期且尚未启动时，在新工作目录重新生成并上传**新文件**，保留原音副本。服务只接收最近 10 分钟内创建的小型任务，并为每份已验证的任务写入一次性标记。私有任务须在标记写入后 10 分钟内领取，领取后可继续运行。
+脚本使用系统配置的 HTTPS 代理，拒绝重定向。HTTP 202 表示已受理。403 检查查看者权限、文件夹、创建时间及上传字节。409 表示该请求已被登记。网络超时或 503 时先检查 Drive 任务与 Cloud Run 执行记录，避免重复提交。任务过期且尚未启动时，在新工作目录重新生成并上传**新文件**，保留原音副本。服务只接收最近 10 分钟内创建的小型任务，并为每份已验证的任务写入一次性标记。私有任务须在标记写入后 10 分钟内领取，领取后可继续运行。
 
 若 Box 无法访问启动地址或使用手动模式，先核实队列中第一条待处理任务就是本次录音。管理员在自己的 Cloud Shell 执行以下命令启动一条任务，无须向 Box 分享令牌。该命令允许领取未经入口登记的队列任务。
 
@@ -55,12 +55,16 @@ HTTP 202 表示已受理。403 检查查看者权限、文件夹、创建时间�
 gcloud run jobs execute a2n-gemini --region=us-central1 --project=项目ID --args=manual --wait
 ```
 
-启动后由 Box 按任务文件 ID 每隔约一分钟检查更新，待 `status=done` 后把同一文件下载为 `result.json`。服务用上传者拥有的原任务文件回写，兼容个人 Drive。状态为 `error` 时报告错误码，修复后在新目录重新生成任务并替换自己创建的失败任务或上传新任务。不要反复重交。等待期间准备分人模型。使用 `pip install -r requirements.txt` 和 `WITH_QWEN=1 bash scripts/download_models.sh`，已有缓存可复用。按[会议逐字稿](meeting-transcript.md)准备可信的 SpeechBrain ECAPA 模型目录。
+启动后由 Box 按任务文件 ID 每隔约一分钟检查更新，待 `status=done` 后把同一文件下载为 `result.json`。服务用上传者拥有的原任务文件回写，兼容个人 Drive。状态为 `error` 时报告错误码并停止。修复后在新的工作目录生成新任务，上传为队列根目录中的**新文件**，用新文件 ID 启动一次。保留原音副本和失败记录，不能覆盖旧任务后再启动。
 
-4. 用全长原音执行以下命令。姓名只作提示，人数留空。没有干净参考音时省略最后一行的三个选项。双模型权重不可用时可以省略 `--gemini-recheck`，交付时说明哪些复核未做。
+遇到 [`GEMINI_HTTP_402`](https://ai.google.dev/gemini-api/docs/api-errors)，请管理员核对密钥所属项目的 [Gemini API 预付余额](https://ai.google.dev/gemini-api/docs/billing#prepay)。该项目可能与部署项目不同。若页面已有余额，先确认项目和付款入账状态。余额恢复前不要重试，不要索取密钥、自动充值或擅自改用其他项目。
+
+等待期间准备分人模型。使用 `pip install -r requirements.txt` 和 `WITH_QWEN=1 bash scripts/download_models.sh`，已有缓存可复用。按[会议逐字稿](meeting-transcript.md)准备可信的 SpeechBrain ECAPA 模型目录。
+
+4. 在 Box 云端 Linux 工作区预先下载好所需文件和模型，再用全长原音执行以下命令。`offline_acoustics.py` 依赖 libseccomp，仅对分人、参考音匹配和本机听写进程禁用网络。Drive 操作和启动请求在隔离进程之外执行。若隔离失败，先修复环境，避免声学库意外发送遥测。姓名只作提示，人数留空。没有干净参考音时省略最后一行的三个选项。双模型权重不可用时可以省略 `--gemini-recheck`，交付时说明哪些复核未做。
 
 ```bash
-python scripts/meeting.py --backend gemini --input original.mp3 --workdir work \
+python scripts/offline_acoustics.py python scripts/meeting.py --backend gemini --input original.mp3 --workdir work \
   --gemini-result result.json --gemini-recheck --speech-enhancement auto \
   --main-speaker 甲 --main-speaker 乙 \
   --self-reference clean.m4a --speechbrain-dir models/ecapa --self-name 甲
