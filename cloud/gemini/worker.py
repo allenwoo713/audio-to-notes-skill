@@ -28,7 +28,7 @@ from gemini_job import (
 
 API = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
 DRIVE = "https://www.googleapis.com/drive/v3/files"
-FIELDS = "id,name,parents,mimeType,size,trashed,version,sha256Checksum"
+FIELDS = "id,name,parents,mimeType,size,trashed,version,sha256Checksum,headRevisionId"
 MAX_BYTES = 512 * 1024 * 1024
 MAX_SECONDS = 4 * 3600
 
@@ -194,12 +194,14 @@ class Ledger:
     def transcribe(self, path, samples, job, key):
         parts = []
         last = -100.0
+        windows = list(plan(samples))
         with path.open("rb") as src:
-            for start, end in plan(samples):
+            for index, (start, end) in enumerate(windows, 1):
                 name = f"parts/{MODEL}/v{VERSION}/{job['audio_sha256']}/{start}-{end}"
                 blob = self.bucket.blob(name)
                 if blob.exists():
                     words = json.loads(blob.download_as_bytes())
+                    source = "CACHED"
                 else:
                     src.seek(start * 2)
                     pcm = src.read((end - start) * 2)
@@ -213,6 +215,8 @@ class Ledger:
                     blob.upload_from_string(
                         json.dumps(words, ensure_ascii=False), if_generation_match=0
                     )
+                    source = "SAVED"
+                print(f"PART {index}/{len(windows)} {source}", flush=True)
                 parts.append(dict(start=start, end=end, words=words))
         return dict(job, status="done", model=MODEL, samples=samples, parts=parts)
 
@@ -310,17 +314,18 @@ class Queue:
                         continue
                 except (ValueError, KeyError, TypeError):
                     continue
+                # Bind the reply to the exact bytes read, including the one-use
+                # nonce. The metadata in the earlier list response can be stale.
+                task_digest = hashlib.sha256(raw).hexdigest()
                 if authorized_bucket is not None:
                     # Bind to the exact bytes uploaded by Box, not just a Drive file name.
                     if not job.get("nonce"):
                         continue
-                    marker = authorized_bucket.get_blob(
-                        ticket(meta["id"], hashlib.sha256(raw).hexdigest())
-                    )
+                    marker = authorized_bucket.get_blob(ticket(meta["id"], task_digest))
                     if marker is None or time.time() - marker.updated.timestamp() > 600:
                         continue
                 job.pop("nonce", None)
-                yield meta, job
+                yield dict(meta, _task_digest=task_digest), job
             token = page.get("nextPageToken")
             if not token:
                 break
@@ -345,14 +350,27 @@ class Queue:
 
     def reply(self, meta, data):
         # Update only the pending JSON itself. Works with personal Drive storage.
-        fresh = self.metadata(meta["id"])
-        if fresh["version"] != meta["version"] or fresh["name"] != meta["name"]:
-            raise Failure("TASK_CHANGED")
         payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
         if len(payload) > 5_000_000:
             payload = json.dumps(
                 {"status": "error", "code": "RESULT_TOO_LARGE"}
             ).encode()
+        # Drive's version also changes for server-side metadata updates.
+        # Fail closed on an actual revision, missing digest or changed task.
+        fresh = self.metadata(meta["id"])
+        digest = meta.get("_task_digest")
+        if (
+            not digest
+            or fresh.get("sha256Checksum") != digest
+            or any(fresh.get(k) != meta[k] for k in ("id", "name", "mimeType"))
+            or (
+                meta.get("headRevisionId")
+                and fresh.get("headRevisionId") != meta["headRevisionId"]
+            )
+        ):
+            raise Failure("TASK_CHANGED")
+        if fresh["version"] != meta["version"]:
+            print("TASK_METADATA_UPDATED_CONTENT_VERIFIED", flush=True)
         checked(
             self.session.patch(
                 "https://www.googleapis.com/upload/drive/v3/files/" + meta["id"],

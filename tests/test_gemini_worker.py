@@ -1,6 +1,7 @@
 """Offline integration with real codec and Google API-shaped test doubles."""
 
 from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -86,8 +87,9 @@ def test_no_arbitrary_urls_or_callback_targets():
     q.session.patch.assert_not_called()
 
 
-def test_pending_filter_and_same_file_reply():
-    task = gj.task(AUDIO, "b" * 64)
+def test_pending_filter_and_same_file_reply(capsys):
+    task = gj.task(AUDIO, "b" * 64, "d" * 64)
+    digest = hashlib.sha256(json.dumps(task).encode()).hexdigest()
     name = gj.filename(task)
     files = [
         dict(
@@ -114,17 +116,58 @@ def test_pending_filter_and_same_file_reply():
             data = task if path == "/ok" else dict(task, model="not-allowed")
             result.raw.read.return_value = json.dumps(data).encode()
         else:
-            result.json.return_value = files[1]
+            result.json.return_value = dict(
+                files[1], version="3", sha256Checksum=digest
+            )
         return result
 
     session = Mock()
     session.patch.return_value.status_code = 200
     queue = worker.Queue(session, FOLDER)
     queue.get = get
-    assert list(queue.pending()) == [(files[1], task)]
-    queue.reply(files[1], dict(status="done"))
+    [(meta, pending)] = queue.pending()
+    assert pending == gj.task(AUDIO, "b" * 64)
+    assert meta == dict(files[1], _task_digest=digest)
+    queue.reply(meta, dict(status="done"))
+    assert "TASK_METADATA_UPDATED_CONTENT_VERIFIED" in capsys.readouterr().out
     assert session.patch.call_args.args[0].endswith("/ok")
     assert not session.patch.call_args.kwargs["allow_redirects"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"id": "different-id"},
+        {"name": "moved.json"},
+        {"mimeType": "text/plain"},
+        {"headRevisionId": "replacement"},
+        {"sha256Checksum": "b" * 64},
+        {"sha256Checksum": None},
+        {"version": "2", "sha256Checksum": "b" * 64},
+    ],
+)
+def test_reply_blocks_real_edits_even_with_unchanged_version(change):
+    q = worker.Queue(Mock(), FOLDER)
+    meta = dict(
+        id="job", name="job.json", mimeType="application/json",
+        version="1", headRevisionId="original", sha256Checksum="a" * 64,
+    )
+    q.metadata = Mock(return_value={**meta, **change})
+    with pytest.raises(worker.Failure, match="TASK_CHANGED"):
+        q.reply(dict(meta, _task_digest="a" * 64), dict(status="done"))
+    q.session.patch.assert_not_called()
+
+
+def test_actual_bytes_take_priority_over_stale_list_digest():
+    q = worker.Queue(Mock(), FOLDER)
+    meta = dict(
+        id="job", name="job.json", mimeType="application/json",
+        version="1", sha256Checksum="a" * 64,
+    )
+    q.metadata = Mock(return_value=meta)
+    with pytest.raises(worker.Failure, match="TASK_CHANGED"):
+        q.reply(dict(meta, _task_digest="b" * 64), dict(status="error"))
+    q.session.patch.assert_not_called()
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Requires system ffmpeg")
@@ -180,7 +223,10 @@ def test_worker_to_box_no_network_and_reuse(monkeypatch, tmp_path, capsys):
         result, gj.sha256(original), 16000, [dict(start=0, end=1, speaker="发言人1")]
     )
     assert rows[0]["speaker"] == "发言人1" and rows[0]["text"] == "对。"
-    assert FAKE not in result.read_text() + capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "PART 1/1 SAVED" in output and "PART 1/1 CACHED" in output
+    assert FAKE not in result.read_text() + output
+    assert "对。" not in output and job["audio_sha256"] not in output
 
 
 def test_prepaid_balance_error_stops_at_first_chunk(monkeypatch, capsys):

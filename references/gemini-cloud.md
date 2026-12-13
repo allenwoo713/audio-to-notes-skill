@@ -59,6 +59,10 @@ gcloud run jobs execute a2n-gemini --region=us-central1 --project=项目ID --arg
 
 遇到 [`GEMINI_HTTP_402`](https://ai.google.dev/gemini-api/docs/api-errors)，请管理员核对密钥所属项目的 [Gemini API 预付余额](https://ai.google.dev/gemini-api/docs/billing#prepay)。该项目可能与部署项目不同。若页面已有余额，先确认项目和付款入账状态。余额恢复前不要重试，不要索取密钥、自动充值或擅自改用其他项目。
 
+**同名任务和中断恢复。** 列出所有同名任务，按完整音频 SHA-256、模型和格式版本匹配，使用 `gemini_meeting.unpack` 核对分段覆盖及词时间。已有通过校验的 `done` 时直接用该文件继续，其他尝试遗留的 `pending` 或 `error` 不能覆盖成功状态。成稿缺失只补后处理。台账可按上述三项重建，任务文件名只用于筛选。若仅有 `pending`，先核实该次执行是否结束。不得为了测试查重再唤醒一次。
+
+若执行失败但 Drive 中仍为 `pending`，管理员在 Cloud Run 查看同一执行的应用日志。新版 Job 逐段记录 `PART i/n SAVED`（新写入）或 `PART i/n CACHED`（复用），不打印文字、录音、摘要或密钥。Drive 的 `version` 也会随后台元数据变化。新版回写前核对原始任务字节的 SHA-256、文件身份、文件名、类型、父目录及可用的内容修订 ID。仅元数据版本变化时记录 `TASK_METADATA_UPDATED_CONTENT_VERIFIED` 并继续。若出现 `TASK_CHANGED`，不得覆盖冲突文件。先核对版本、加入队列的原文件和缓存状态。确认失败且已排除原因后，用新的任务 ID 恢复，原音字节不变时仍在缓存内的成功分段会被复用。缺失或过期的分段可能产生新调用。此修复需重新部署 Job 后生效。
+
 等待期间准备分人模型。使用 `pip install -r requirements.txt` 和 `WITH_QWEN=1 bash scripts/download_models.sh`，已有缓存可复用。按[会议逐字稿](meeting-transcript.md)准备可信的 SpeechBrain ECAPA 模型目录。
 
 4. 在 Box 云端 Linux 工作区预先下载好所需文件和模型，再用全长原音执行以下命令。`offline_acoustics.py` 依赖 libseccomp，仅对分人、参考音匹配和本机听写进程禁用网络。Drive 操作和启动请求在隔离进程之外执行。若隔离失败，先修复环境，避免声学库意外发送遥测。姓名只作提示，人数留空。没有干净参考音时省略最后一行的三个选项。双模型权重不可用时可以省略 `--gemini-recheck`，交付时说明哪些复核未做。
